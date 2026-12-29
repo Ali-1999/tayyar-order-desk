@@ -187,3 +187,22 @@ test('demo restaurant works on a live system, sends nothing, and never touches r
   assert.equal(calls, 0);
   for (const k of ['tenants', 'orders', 'items']) assert.equal((await env.DB.prepare(`SELECT COUNT(*) n FROM ${k}`).bind().first()).n, { tenants: 2, orders: 0, items: 7 }[k], k);
 });
+test('connection check reports real problems and never leaks a secret', async () => {
+  const env = await setup({ ADMIN_PASSWORD: 'pw', DEMO_MODE: 'false', WHATSAPP_APP_SECRET: 'k', WHATSAPP_VERIFY_TOKEN: 'verify-me' });
+  const h = { cookie: (await call(env, 'login', { email: 'admin', password: 'pw' })).headers.get('set-cookie').split(';')[0] };
+  const run = async () => { const r = await (await call(env, 'checks', null, h)).json(); return { r, of: (n, g) => r.find(c => c.name === n && (!g || c.group === g)) }; };
+  let { of } = await run(); assert.equal(of('Webhook address').state, 'bad'); assert.equal(of('Incoming messages').state, 'bad'); assert.equal(of('Timer for unanswered orders').state, 'bad');
+  await app.fetch(new Request('https://x/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=1'), env);
+  await app.fetch(new Request('https://x/webhook/whatsapp', { method: 'POST', body: '{}', headers: { 'x-hub-signature-256': 'sha256=bad' } }), env);
+  ({ of } = await run()); assert.match(of('Incoming messages').text, /signature/);
+  await new Promise(r => setTimeout(r, 3)); await hook(env, { metadata: { phone_number_id: '99999' } });
+  let job; app.scheduled({ scheduledTime: Date.parse('2026-01-01T00:05:00Z') }, env, { waitUntil: p => job = p }); await job;
+  await env.DB.prepare("UPDATE tenants SET wa_phone_id='111',wa_token=?,pay_key=? WHERE id=1").bind(await seal(env, 'tok-secret'), await seal(env, 'sk_test_abcdefghijk')).run();
+  await withFetch(async u => String(u).includes('moyasar') ? reply({ invoices: [] }) : reply({ display_phone_number: '+1 555', verified_name: 'Test' }), async () => {
+    const x = await run(); of = x.of; assert.ok(!/tok-secret|abcdefghijk|verify-me/.test(JSON.stringify(x.r)));
+  });
+  assert.equal(of('Incoming messages').state, 'ok'); assert.match(of('Number without a restaurant').text, /99999/); assert.equal(of('Timer for unanswered orders').state, 'ok');
+  assert.match(of('WhatsApp number', 'Demo Kitchen').text, /\+1 555/); assert.match(of('Online payment', 'Demo Kitchen').text, /test mode/);
+  await withFetch(async () => reply({ error: { code: 190 } }, 401), async () => { ({ of } = await run()); }); assert.match(of('WhatsApp number', 'Demo Kitchen').text, /expired/);
+  assert.equal((await call(env, 'checks')).status, 401);
+});

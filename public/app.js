@@ -116,7 +116,7 @@ const VIEWS = {
     <section class="panel" data-secbox="logins"><h2>Dashboard logins</h2>${list(S.users.map(u => `<div class="it"><div>${h(u.email)}</div><button data-pass="${u.id}">Change password</button><button class="bad" data-deluser="${u.id}">Remove</button></div>`), 'Only the platform admin can sign in right now.')}<p><button data-adduser>Add login</button></p></section></div></div>`;
   },
   shops() {
-    return `<section class="panel">${list(ME.tenants.map(t => `<div class="it ${t.active ? '' : 'off'}"><div><b>${h(t.name)}</b><div class="small">${t.active ? '' : 'Paused · '}${t.demo ? 'Practice restaurant with invented orders. Nothing is sent to WhatsApp.' : t.wa_phone_id ? 'WhatsApp connected' : 'WhatsApp not connected'}</div></div><button data-goshop="${t.id}">Open</button>${t.demo ? '<button class="bad" data-unsample>Remove</button>' : `<button data-shop="${t.id}">Edit</button>`}</div>`), 'Add your first restaurant.')}</section>`;
+    return `${checkPanel()}<section class="panel">${list(ME.tenants.map(t => `<div class="it ${t.active ? '' : 'off'}"><div><b>${h(t.name)}</b><div class="small">${t.active ? '' : 'Paused · '}${t.demo ? 'Practice restaurant with invented orders. Nothing is sent to WhatsApp.' : t.wa_phone_id ? 'WhatsApp connected' : 'WhatsApp not connected'}</div></div><button data-goshop="${t.id}">Open</button>${t.demo ? '<button class="bad" data-unsample>Remove</button>' : `<button data-shop="${t.id}">Edit</button>`}</div>`), 'Add your first restaurant.')}</section>`;
   },
   help() {
     const list = Object.entries(HELP).filter(([, t]) => !t.admin || ME.super), t = HELP[topic];
@@ -134,6 +134,11 @@ function showSec(k = sec) {
   document.querySelectorAll('[data-secbox]').forEach(x => x.hidden = x.dataset.secbox !== k);
   document.querySelectorAll('[data-sec]').forEach(x => x.toggleAttribute('aria-current', x.dataset.sec === k));
   const p = $('[data-save]'); if (p) p.hidden = k === 'logins';
+}
+let checks = null;
+function checkPanel() {
+  const word = { ok: 'Working', bad: 'Needs attention', skip: 'Optional' }, groups = [...new Set((checks || []).map(c => c.group))], bad = (checks || []).filter(c => c.state === 'bad').length;
+  return `<section class="setup" style="max-width:940px"><div class="row" style="justify-content:space-between"><div><h2>Connection check</h2><p style="margin:0">${!checks ? 'See whether everything is connected and what is missing.' : bad ? `${bad} ${bad === 1 ? 'thing needs' : 'things need'} attention.` : 'Everything needed is working.'}</p></div><button data-check>${checks ? 'Check again' : 'Check now'}</button></div>${groups.map(g => `<h3 style="font-size:15px;margin:18px 0 6px">${h(g)}</h3><ul>${checks.filter(c => c.group === g).map(c => `<li class="ck ${c.state}">${icon(c.state === 'ok' ? 'ok' : 'todo')}<span><b>${h(c.name)}</b><br>${h(c.text)}</span><b class="st">${word[c.state]}</b></li>`).join('')}</ul>`).join('')}</section>`;
 }
 function setup() {
   const steps = [['Add your menu', S.items.length, 'menu'], ['Add the people who receive orders', S.staff.length, 'staff'], ['Connect a WhatsApp number', S.connected || S.demo, ME.super ? 'shops' : 'settings']];
@@ -229,6 +234,7 @@ document.addEventListener('click', guard(async e => {
   else if (d.staff) editStaff(Number(d.staff));
   else if (d.zone) editZone(Number(d.zone));
   else if (d.shop) editShop(Number(d.shop));
+  else if (has('check')) { b.disabled = true; b.textContent = 'Checking…'; try { checks = await api('checks'); } finally { render(); } }
   else if (has('sample')) {
     if (ME.tenants.some(t => t.demo) && !await ask('Start the demo again?', 'The demo restaurant goes back to fresh sample orders. Your real restaurants are not touched.', 'Start again')) return;
     b.disabled = true; try { const r = await api('tenants/sample', {}); ME = await api('me'); await pickShop(r.id); toast('Demo restaurant is ready'); } finally { b.disabled = false; }

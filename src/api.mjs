@@ -2,6 +2,7 @@ import { DEFAULTS, context, digits, validPhone, hmac, same, hashPassword, seal, 
 import { LANGS } from './i18n.mjs';
 import { act, assign, chain, riders, reply, escalate } from './orders.mjs';
 import { addSample, removeSample } from './sample.mjs';
+import { runChecks } from './checks.mjs';
 import { inbound } from './index.mjs';
 
 export const json = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -150,6 +151,7 @@ export async function api(req, env, path) {
     if (path.endsWith('delete')) { await removeSample(db); return json({ ok: true }); }
     return json({ ok: true, id: await addSample(db) });
   }
+  if (path === 'checks' && !post) return me.super ? json(await runChecks(env)) : json({ error: 'Not allowed.' }, 403);
   if (path === 'tenants' && post) {
     if (!me.super) return json({ error: 'Not allowed.' }, 403);
     const name = text(b.name, 60, 'Restaurant name'), wa = digits(b.wa_phone_id) || null, token = text(b.wa_token, 1000, 'Token', false);

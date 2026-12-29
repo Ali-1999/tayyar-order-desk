@@ -3,6 +3,7 @@ import { parseInbound } from './whatsapp.mjs';
 import { customerMessage } from './customer.mjs';
 import { staffMessage, escalate, deliveryFailed, pollPayments, confirmOnline } from './orders.mjs';
 import { api, json, Bad } from './api.mjs';
+import { mark } from './checks.mjs';
 
 export async function inbound(t, phone, name, msg) {
   await t.db.prepare("INSERT INTO messages(tenant_id,phone,dir,payload,at) VALUES(?,?,'in',?,?)").bind(t.tid, phone, JSON.stringify(msg), now()).run();
@@ -13,18 +14,23 @@ export async function inbound(t, phone, name, msg) {
 async function webhook(req, env) {
   if (req.method === 'GET') {
     const q = new URL(req.url).searchParams;
-    return env.WHATSAPP_VERIFY_TOKEN && q.get('hub.mode') === 'subscribe' && q.get('hub.verify_token') === env.WHATSAPP_VERIFY_TOKEN
-      ? new Response(q.get('hub.challenge') || '') : new Response('Forbidden', { status: 403 });
+    if (!env.WHATSAPP_VERIFY_TOKEN || q.get('hub.mode') !== 'subscribe' || q.get('hub.verify_token') !== env.WHATSAPP_VERIFY_TOKEN) return new Response('Forbidden', { status: 403 });
+    await mark(env.DB, 'hook_verified_at');
+    return new Response(q.get('hub.challenge') || '');
   }
   if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
   const raw = await req.text();
-  if (!env.WHATSAPP_APP_SECRET || !same(req.headers.get('x-hub-signature-256') || '', 'sha256=' + await hmac(raw, env.WHATSAPP_APP_SECRET))) return new Response('Unauthorized', { status: 401 });
+  if (!env.WHATSAPP_APP_SECRET || !same(req.headers.get('x-hub-signature-256') || '', 'sha256=' + await hmac(raw, env.WHATSAPP_APP_SECRET))) {
+    if (req.headers.has('x-hub-signature-256')) await mark(env.DB, 'hook_refused_at');
+    return new Response('Unauthorized', { status: 401 });
+  }
   let body;
   try { body = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
+  await mark(env.DB, 'hook_at');
   for (const e of body.entry || []) for (const c of e.changes || []) {
     // The receiving number decides which restaurant this belongs to.
     const row = await env.DB.prepare('SELECT id FROM tenants WHERE wa_phone_id=? AND active=1').bind(String(c.value?.metadata?.phone_number_id || '')).first();
-    if (!row) continue;
+    if (!row) { const id = String(c.value?.metadata?.phone_number_id || ''); if (/^\d{5,30}$/.test(id)) await mark(env.DB, 'unknown_id', id); continue; }
     const t = await context(env, row.id);
     for (const st of c.value.statuses || []) if (st.status === 'failed' && st.id) await deliveryFailed(t, st.id, `Not delivered: ${st.errors?.[0]?.title || 'unknown reason'} (${st.errors?.[0]?.code || '-'})`);
     for (const m of c.value.messages || []) {
@@ -73,6 +79,7 @@ export default {
   },
   async scheduled(c, env, ctx) {
     ctx.waitUntil((async () => {
+      await mark(env.DB, 'cron_at');
       await escalate(env);
       await pollPayments(env);
       if (new Date(c.scheduledTime).getUTCMinutes() === 0) await tidy(env, Number(env.KEEP_MESSAGES_DAYS) || 90);
