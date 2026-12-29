@@ -6,11 +6,11 @@ import app from './src/index.mjs';
 import { escalate } from './src/orders.mjs';
 const env = { DB: openDb(process.env.DB_FILE || 'tayyar-demo.db'), DEMO_MODE: 'true', ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '', MASTER_KEY: process.env.MASTER_KEY || 'demo-only-key-never-use-this-live-000' };
 await seed(env.DB);
-const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/qrcode.js': ['qrcode.js', 'text/javascript'] };
+const types = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', woff2: 'font/woff2' };
 const port = Number(process.env.PORT || 8787);
 http.createServer(async (q, r) => {
-  const f = files[q.url.split('?')[0]];
-  if (f) { r.writeHead(200, { 'content-type': f[1] + '; charset=utf-8' }); return r.end(await readFile(new URL('./public/' + f[0], import.meta.url))); }
+  const path = q.url.split('?')[0], f = path === '/' ? 'index.html' : /^\/((?:fonts\/)?[\w-]+\.(?:js|css|svg|woff2))$/.exec(path)?.[1];
+  if (f) try { const body = await readFile(new URL('./public/' + f, import.meta.url)); r.writeHead(200, { 'content-type': types[f.split('.').pop()] }); return r.end(body); } catch { r.writeHead(404); return r.end(); }
   const chunks = []; for await (const c of q) chunks.push(c);
   const res = await app.fetch(new Request(`http://localhost:${port}${q.url}`, { method: q.method, headers: q.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env);
   r.writeHead(res.status, Object.fromEntries(res.headers)); r.end(Buffer.from(await res.arrayBuffer()));

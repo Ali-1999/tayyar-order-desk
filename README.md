@@ -59,3 +59,5 @@ Open http://localhost:8787 and choose **Try it**. Nothing is sent to WhatsApp. D
 `npm test`
 
 QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase (MIT).
+
+The interface uses IBM Plex Sans and IBM Plex Sans Arabic (SIL Open Font License, see `public/fonts/LICENSE.txt`).
