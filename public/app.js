@@ -1,3 +1,4 @@
+import { HELP } from './help.js';
 const $ = s => document.querySelector(s), app = $('#app'), dlg = $('#dlg');
 const h = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
@@ -6,7 +7,7 @@ const cash = n => (n / 100).toFixed(2), money = n => `${h(S.settings.currency)} 
 const PAY = { cash: 'Cash', transfer: 'Bank transfer', link: 'Pay online' }, LANG = { en: 'English', ar: 'Arabic', ur: 'Urdu' }, DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const CUSTOMER = { name: 'Customer', phone: '966511111111' }, people = () => [CUSTOMER, ...S.staff, ...S.riders];
 
-const ICON = { orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', chats: 'M4 5h16v11H9l-5 4z', menu: 'M5 4v7a2 2 0 0 0 4 0V4M7 13v7M17 4c-2 1-3 4-3 7h3zM17 11v9', staff: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-4 3-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5', reports: 'M4 20h16M7 16v-5M12 16V6M17 16v-8', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', shops: 'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5', demo: 'M8 5l11 7-11 7z', ok: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM8.5 12l2.5 2.5 4.5-5', todo: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0z' };
+const ICON = { orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', chats: 'M4 5h16v11H9l-5 4z', menu: 'M5 4v7a2 2 0 0 0 4 0V4M7 13v7M17 4c-2 1-3 4-3 7h3zM17 11v9', staff: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-4 3-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5', reports: 'M4 20h16M7 16v-5M12 16V6M17 16v-8', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', shops: 'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5', demo: 'M8 5l11 7-11 7z', help: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM9.8 9.8a2.3 2.3 0 1 1 3.3 2.2c-.8.4-1.1.9-1.1 1.6M12 16.3v.1', ok: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM8.5 12l2.5 2.5 4.5-5', todo: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0z' };
 const icon = k => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]}"/></svg>`;
 const brand = '<div class="brand"><img src="icon.svg" alt="">Tayyar</div>';
 function ask(title, body, yes) {
@@ -117,12 +118,17 @@ const VIEWS = {
   shops() {
     return `<section class="panel">${list(ME.tenants.map(t => `<div class="it ${t.active ? '' : 'off'}"><div><b>${h(t.name)}</b><div class="small">${t.active ? '' : 'Paused · '}${t.demo ? 'Practice restaurant with invented orders. Nothing is sent to WhatsApp.' : t.wa_phone_id ? 'WhatsApp connected' : 'WhatsApp not connected'}</div></div><button data-goshop="${t.id}">Open</button>${t.demo ? '<button class="bad" data-unsample>Remove</button>' : `<button data-shop="${t.id}">Edit</button>`}</div>`), 'Add your first restaurant.')}</section>`;
   },
+  help() {
+    const list = Object.entries(HELP).filter(([, t]) => !t.admin || ME.super), t = HELP[topic];
+    const can = k => k === 'shops' ? ME.super : !!S;
+    return `<div class="conf"><div class="secs">${list.map(([k, x]) => `<button data-topic="${k}" ${k === topic ? 'aria-current="true"' : ''}>${x.title}</button>`).join('')}</div><section class="panel help"><h2>${t.title}</h2><p class="intro">${t.intro}</p>${t.parts.map(p => `<h3>${p.h}</h3>${p.steps ? `<ol>${p.steps.map(x => `<li>${h(x)}</li>`).join('')}</ol>` : ''}${p.notes ? `<ul>${p.notes.map(x => `<li>${h(x)}</li>`).join('')}</ul>` : ''}${p.hook ? `<code>${h(location.origin)}/webhook/whatsapp</code><button data-copy="${h(location.origin)}/webhook/whatsapp">Copy address</button>` : ''}${p.go && can(p.go[0]) ? `<button data-tab="${p.go[0]}" ${p.go[2] ? `data-tosec="${p.go[2]}"` : ''}>${p.go[1]}</button>` : ''}`).join('')}</section></div>`;
+  },
   demo() {
     return `<div class="notice">Practice mode: nothing is sent to WhatsApp. Order as the customer, then answer as staff. <button data-skip>Skip the wait (nobody answered)</button></div><div class="sims">${people().map(p => `<section class="ph"><h3>${h(p.name)}${p.role && p.role !== p.name.toLowerCase() ? ` · ${p.role}` : ''}</h3><div class="chat" data-chat="${h(p.phone)}"></div><form data-say="${h(p.phone)}"><input aria-label="Message as ${h(p.name)}" placeholder="Type hi" autocomplete="off"><button class="go">Send</button></form></section>`).join('')}</div>`;
   }
 };
 const SECS = { general: 'Restaurant', hours: 'Opening hours', delivery: 'Delivery', payments: 'Payments', vat: 'Receipts and VAT', whatsapp: 'WhatsApp', logins: 'Logins' };
-let sec = 'general';
+let sec = 'general', topic = 'start';
 function showSec(k = sec) {
   sec = k;
   document.querySelectorAll('[data-secbox]').forEach(x => x.hidden = x.dataset.secbox !== k);
@@ -138,14 +144,14 @@ const HEAD = {
   orders: ['Orders', 'Accept, prepare and hand over.'], chats: ['Chats', 'Customers who asked to talk to your team.'],
   menu: ['Menu', 'What customers see in WhatsApp.', '<button class="go" data-item="0">Add item</button>'], staff: ['Team', 'Who receives orders and who delivers them.', '<button class="go" data-staff="0">Add person</button>'],
   reports: ['Reports', 'Sales, best sellers and past orders.'], settings: ['Settings', 'How this restaurant takes orders.'],
-  shops: ['Restaurants', 'Each one has its own menu, orders, team and logins.', '<div class="row"><button data-sample>Load demo restaurant</button><button class="go" data-shop="0">Add restaurant</button></div>'], demo: ['Try it', 'Order as a customer and answer as staff.']
+  shops: ['Restaurants', 'Each one has its own menu, orders, team and logins.', '<div class="row"><button data-sample>Load demo restaurant</button><button class="go" data-shop="0">Add restaurant</button></div>'], demo: ['Try it', 'Order as a customer and answer as staff.'], help: ['Help', 'Short guides for setting up and running your restaurant.']
 };
 function alerts() {
   if (!S || S.demo) return '';
   return S.failed.length ? `<div class="notice alert"><b>Some WhatsApp messages did not arrive (last 24 hours)</b><ul>${S.failed.map(f => `<li>${h(f.name || '+' + f.phone)}: ${h(f.error)}</li>`).join('')}</ul></div>` : '';
 }
 function render() {
-  const tabs = { ...(S ? { orders: 'Orders', chats: 'Chats', menu: 'Menu', staff: 'Team', reports: 'Reports', settings: 'Settings' } : {}), ...(ME.super ? { shops: 'Restaurants' } : {}), ...(S?.demo ? { demo: 'Try it' } : {}) };
+  const tabs = { ...(S ? { orders: 'Orders', chats: 'Chats', menu: 'Menu', staff: 'Team', reports: 'Reports', settings: 'Settings' } : {}), ...(ME.super ? { shops: 'Restaurants' } : {}), ...(S?.demo ? { demo: 'Try it' } : {}), help: 'Help' };
   const label = !S ? '' : S.settings.open !== '1' ? 'Closed' : S.is_open ? 'Taking orders' : 'Outside opening hours', [title, sub, action = ''] = HEAD[tab];
   app.innerHTML = `<div class="shell"><div class="side">${brand}<nav aria-label="Main">${Object.entries(tabs).map(([k, v]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}${v}</button>`).join('')}</nav>${ME.locked ? `<div class="who"><div>${ME.super ? 'Platform admin' : h(ME.email)}</div><button data-logout>Sign out</button></div>` : ''}</div>
   <div><div class="top">${ME.super && ME.tenants.length ? `<select id="shop" aria-label="Restaurant">${ME.tenants.map(t => `<option value="${t.id}" ${String(t.id) === tid ? 'selected' : ''}>${h(t.name)}</option>`).join('')}</select>` : `<span class="shopname">${h(S?.name)}</span>`}${S ? `<span class="open ${S.is_open ? 'on' : ''}">${label}</span><button data-openshop>${S.settings.open === '1' ? 'Stop orders' : 'Start orders'}</button>` : ''}</div>
@@ -211,6 +217,8 @@ document.addEventListener('click', guard(async e => {
   const b = e.target.closest('button'); if (!b) return;
   const d = b.dataset, has = k => k in d;
   if (d.sec) showSec(d.sec);
+  else if (d.topic) { topic = d.topic; render(); $(`[data-topic="${topic}"]`).focus(); }
+  else if (d.copy) { await navigator.clipboard.writeText(d.copy); toast('Copied'); }
   else if (d.tab) { tab = d.tab; if (d.tosec) sec = d.tosec; if (tab === 'reports') rep = null; if (S) await load(); else render(); }
   else if (d.act) { if (['reject', 'cancel'].includes(d.act) && !await ask(d.act === 'reject' ? 'Reject this order?' : 'Cancel this order?', 'The customer will be told on WhatsApp.', d.act === 'reject' ? 'Reject order' : 'Cancel order')) return; b.disabled = true; try { await api(`orders/${d.id}/${d.act}`, {}); } finally { if (dlg.open) dlg.close(); await load(); } }
   else if (d.open) openOrder(Number(d.open));
