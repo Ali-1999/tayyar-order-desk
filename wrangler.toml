@@ -1,0 +1,22 @@
+name = "tayyar"
+main = "src/index.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[assets]
+directory = "public"
+
+# Every minute: pass unanswered orders to the next staff member.
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+DEMO_MODE = "false"
+GRAPH_API_VERSION = "v23.0"
+TEMPLATE_LANGUAGE = "en"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tayyar-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
