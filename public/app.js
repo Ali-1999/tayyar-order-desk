@@ -115,7 +115,7 @@ const VIEWS = {
     <section class="panel" data-secbox="logins"><h2>Dashboard logins</h2>${list(S.users.map(u => `<div class="it"><div>${h(u.email)}</div><button data-pass="${u.id}">Change password</button><button class="bad" data-deluser="${u.id}">Remove</button></div>`), 'Only the platform admin can sign in right now.')}<p><button data-adduser>Add login</button></p></section></div></div>`;
   },
   shops() {
-    return `<section class="panel">${list(ME.tenants.map(t => `<div class="it ${t.active ? '' : 'off'}"><div><b>${h(t.name)}</b><div class="small">${t.active ? '' : 'Paused · '}${t.wa_phone_id ? 'WhatsApp connected' : 'WhatsApp not connected'}</div></div><button data-goshop="${t.id}">Open</button><button data-shop="${t.id}">Edit</button></div>`), 'Add your first restaurant.')}</section>`;
+    return `<section class="panel">${list(ME.tenants.map(t => `<div class="it ${t.active ? '' : 'off'}"><div><b>${h(t.name)}</b><div class="small">${t.active ? '' : 'Paused · '}${t.demo ? 'Practice restaurant with invented orders. Nothing is sent to WhatsApp.' : t.wa_phone_id ? 'WhatsApp connected' : 'WhatsApp not connected'}</div></div><button data-goshop="${t.id}">Open</button>${t.demo ? '<button class="bad" data-unsample>Remove</button>' : `<button data-shop="${t.id}">Edit</button>`}</div>`), 'Add your first restaurant.')}</section>`;
   },
   demo() {
     return `<div class="notice">Practice mode: nothing is sent to WhatsApp. Order as the customer, then answer as staff. <button data-skip>Skip the wait (nobody answered)</button></div><div class="sims">${people().map(p => `<section class="ph"><h3>${h(p.name)}${p.role && p.role !== p.name.toLowerCase() ? ` · ${p.role}` : ''}</h3><div class="chat" data-chat="${h(p.phone)}"></div><form data-say="${h(p.phone)}"><input aria-label="Message as ${h(p.name)}" placeholder="Type hi" autocomplete="off"><button class="go">Send</button></form></section>`).join('')}</div>`;
@@ -130,7 +130,7 @@ function showSec(k = sec) {
   const p = $('[data-save]'); if (p) p.hidden = k === 'logins';
 }
 function setup() {
-  const steps = [['Add your menu', S.items.length, 'menu'], ['Add the people who receive orders', S.staff.length, 'staff'], ['Connect a WhatsApp number', S.connected || ME.demo, ME.super ? 'shops' : 'settings']];
+  const steps = [['Add your menu', S.items.length, 'menu'], ['Add the people who receive orders', S.staff.length, 'staff'], ['Connect a WhatsApp number', S.connected || S.demo, ME.super ? 'shops' : 'settings']];
   if (steps.every(x => x[1])) return '';
   return `<section class="setup"><h2>Finish setting up ${h(S.name)}</h2><p>Customers can order once these are done.</p><ul>${steps.map(([t, ok, to]) => `<li class="${ok ? 'ok' : ''}">${icon(ok ? 'ok' : 'todo')}<span>${t}</span>${ok ? 'Done' : `<button data-tab="${to}" ${to === 'settings' ? 'data-tosec="whatsapp"' : ''}>Set up</button>`}</li>`).join('')}</ul></section>`;
 }
@@ -138,14 +138,14 @@ const HEAD = {
   orders: ['Orders', 'Accept, prepare and hand over.'], chats: ['Chats', 'Customers who asked to talk to your team.'],
   menu: ['Menu', 'What customers see in WhatsApp.', '<button class="go" data-item="0">Add item</button>'], staff: ['Team', 'Who receives orders and who delivers them.', '<button class="go" data-staff="0">Add person</button>'],
   reports: ['Reports', 'Sales, best sellers and past orders.'], settings: ['Settings', 'How this restaurant takes orders.'],
-  shops: ['Restaurants', 'Each one has its own menu, orders, team and logins.', '<button class="go" data-shop="0">Add restaurant</button>'], demo: ['Try it', 'Order as a customer and answer as staff.']
+  shops: ['Restaurants', 'Each one has its own menu, orders, team and logins.', '<div class="row"><button data-sample>Load demo restaurant</button><button class="go" data-shop="0">Add restaurant</button></div>'], demo: ['Try it', 'Order as a customer and answer as staff.']
 };
 function alerts() {
-  if (!S || ME.demo) return '';
+  if (!S || S.demo) return '';
   return S.failed.length ? `<div class="notice alert"><b>Some WhatsApp messages did not arrive (last 24 hours)</b><ul>${S.failed.map(f => `<li>${h(f.name || '+' + f.phone)}: ${h(f.error)}</li>`).join('')}</ul></div>` : '';
 }
 function render() {
-  const tabs = { ...(S ? { orders: 'Orders', chats: 'Chats', menu: 'Menu', staff: 'Team', reports: 'Reports', settings: 'Settings' } : {}), ...(ME.super ? { shops: 'Restaurants' } : {}), ...(ME.demo && S ? { demo: 'Try it' } : {}) };
+  const tabs = { ...(S ? { orders: 'Orders', chats: 'Chats', menu: 'Menu', staff: 'Team', reports: 'Reports', settings: 'Settings' } : {}), ...(ME.super ? { shops: 'Restaurants' } : {}), ...(S?.demo ? { demo: 'Try it' } : {}) };
   const label = !S ? '' : S.settings.open !== '1' ? 'Closed' : S.is_open ? 'Taking orders' : 'Outside opening hours', [title, sub, action = ''] = HEAD[tab];
   app.innerHTML = `<div class="shell"><div class="side">${brand}<nav aria-label="Main">${Object.entries(tabs).map(([k, v]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}${v}</button>`).join('')}</nav>${ME.locked ? `<div class="who"><div>${ME.super ? 'Platform admin' : h(ME.email)}</div><button data-logout>Sign out</button></div>` : ''}</div>
   <div><div class="top">${ME.super && ME.tenants.length ? `<select id="shop" aria-label="Restaurant">${ME.tenants.map(t => `<option value="${t.id}" ${String(t.id) === tid ? 'selected' : ''}>${h(t.name)}</option>`).join('')}</select>` : `<span class="shopname">${h(S?.name)}</span>`}${S ? `<span class="open ${S.is_open ? 'on' : ''}">${label}</span><button data-openshop>${S.settings.open === '1' ? 'Stop orders' : 'Start orders'}</button>` : ''}</div>
@@ -205,7 +205,7 @@ function editShop(id) {
     async () => { const r = await api('tenants', { id, name: val('tn'), active: id ? $('#ta').checked : true, email: $('#te')?.value, password: $('#tp')?.value, wa_phone_id: val('tw'), wa_token: val('tk') }); if (!id) { tid = String(r.id); store.set('tid', tid); chat = ''; rep = found = known = null; } });
 }
 const editUser = id => form(id ? 'Change password' : 'Add login', `${id ? '' : F('ue', 'Email', '', 'type="email" required')}${F('up', 'Password <small>10 characters or more</small>', '', 'type="password" autocomplete="new-password" minlength="10" required')}`, '', () => api(id ? 'users/password' : 'users', { id, email: $('#ue')?.value, password: val('up') }));
-async function pickShop(id) { tid = String(id); store.set('tid', tid); chat = ''; rep = found = known = null; if (tab === 'shops') tab = 'orders'; await load(); }
+async function pickShop(id) { if (tab === 'demo') tab = 'orders'; tid = String(id); store.set('tid', tid); chat = ''; rep = found = known = null; if (tab === 'shops') tab = 'orders'; await load(); }
 
 document.addEventListener('click', guard(async e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -221,6 +221,11 @@ document.addEventListener('click', guard(async e => {
   else if (d.staff) editStaff(Number(d.staff));
   else if (d.zone) editZone(Number(d.zone));
   else if (d.shop) editShop(Number(d.shop));
+  else if (has('sample')) {
+    if (ME.tenants.some(t => t.demo) && !await ask('Start the demo again?', 'The demo restaurant goes back to fresh sample orders. Your real restaurants are not touched.', 'Start again')) return;
+    b.disabled = true; try { const r = await api('tenants/sample', {}); ME = await api('me'); await pickShop(r.id); toast('Demo restaurant is ready'); } finally { b.disabled = false; }
+  }
+  else if (has('unsample')) { if (await ask('Remove the demo restaurant?', 'Its sample menu, orders and chats are deleted. Your real restaurants are not touched.', 'Remove demo')) { await api('tenants/sample/delete', {}); S = null; tab = 'shops'; known = rep = found = null; chat = ''; await start(); } }
   else if (d.goshop) await pickShop(d.goshop);
   else if (d.pass) editUser(Number(d.pass));
   else if (has('adduser')) editUser(0);

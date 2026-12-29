@@ -1,4 +1,4 @@
-import { cut, now, unseal } from './util.mjs';
+import { cut, now, unseal, isDemo } from './util.mjs';
 // Internal message: {text, image?, buttons?:[{id,title}], list?:{button,rows:[{id,title,description?}]}}
 // WhatsApp limits: 3 buttons (20 chars), 10 list rows (24/72 chars), 1024-char interactive body.
 export function toGraph(to, m) {
@@ -12,7 +12,7 @@ export function toGraph(to, m) {
 export async function send(t, to, message, orderId = null) {
   const { env, db, tid, s } = t;
   let m = message, error = null, wamid = null;
-  if (env.DEMO_MODE !== 'true') {
+  if (!isDemo(t)) {
     // Meta only allows free-form messages within 24h of the person's last message.
     const st = await db.prepare('SELECT last_in_at FROM staff WHERE tenant_id=? AND phone=?').bind(tid, to).first();
     if (st && s.staff_template && (!st.last_in_at || Date.now() - Date.parse(st.last_in_at) > 23.5 * 3600e3)) {

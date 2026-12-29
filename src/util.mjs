@@ -12,6 +12,7 @@ export async function context(env, tid) {
   const { results } = await env.DB.prepare('SELECT key,value FROM settings WHERE tenant_id=?').bind(tid).all();
   return { env, db: env.DB, tid, tenant, s: { ...DEFAULTS, business: tenant.name, ...Object.fromEntries(results.map(r => [r.key, r.value])) } };
 }
+export const isDemo = t => t.env.DEMO_MODE === 'true' || t.tenant.demo === 1;
 export const money = (n, s) => `${s.currency} ${(n / 100).toFixed(2)}`;
 export const digits = p => String(p ?? '').replace(/\D/g, '');
 export const validPhone = p => /^\d{8,15}$/.test(p);

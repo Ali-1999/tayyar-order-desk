@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
+  demo INTEGER NOT NULL DEFAULT 0,    -- practice restaurant: never sends to WhatsApp
   wa_phone_id TEXT UNIQUE,
   wa_token TEXT NOT NULL DEFAULT '',  -- encrypted
   pay_key TEXT NOT NULL DEFAULT '',   -- encrypted

@@ -28,6 +28,10 @@ npm run demo
 
 Open http://localhost:8787 and choose **Try it**. Nothing is sent to WhatsApp. Delete `tayyar-demo.db` to start fresh.
 
+## Show it to a client
+
+On a live system, sign in as admin and choose **Restaurants > Load demo restaurant**. You get a practice restaurant with an invented menu, team, chats and two weeks of orders, plus the **Try it** tab. Nothing in it is sent to WhatsApp. Load it again for fresh data, or remove it at any time.
+
 ## Go live
 
 1. In Cloudflare open **Workers & Pages**, create a **Worker** from this GitHub repository (not a Pages project) and name it `tayyar-order-desk`

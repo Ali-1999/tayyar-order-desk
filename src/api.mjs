@@ -1,6 +1,7 @@
-import { DEFAULTS, context, digits, validPhone, hmac, same, hashPassword, seal, now, code, localDay, dayStart, isOpen } from './util.mjs';
+import { DEFAULTS, context, digits, validPhone, hmac, same, hashPassword, seal, now, code, localDay, dayStart, isOpen, isDemo } from './util.mjs';
 import { LANGS } from './i18n.mjs';
 import { act, assign, chain, riders, reply, escalate } from './orders.mjs';
+import { addSample, removeSample } from './sample.mjs';
 import { inbound } from './index.mjs';
 
 export const json = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -141,14 +142,20 @@ export async function api(req, env, path) {
   if (!me) return json({ error: 'Please sign in.' }, 401);
 
   if (path === 'me' && !post) {
-    const list = me.super ? (await db.prepare('SELECT id,name,active,wa_phone_id,wa_token<>\'\' AS has_token FROM tenants ORDER BY id').bind().all()).results : [];
+    const list = me.super ? (await db.prepare('SELECT id,name,active,demo,wa_phone_id,wa_token<>\'\' AS has_token FROM tenants ORDER BY id').bind().all()).results : [];
     return json({ super: !!me.super, demo: env.DEMO_MODE === 'true', locked: !demoOpen(env), email: me.email || 'admin', tenants: list });
+  }
+  if (post && (path === 'tenants/sample' || path === 'tenants/sample/delete')) {
+    if (!me.super) return json({ error: 'Not allowed.' }, 403);
+    if (path.endsWith('delete')) { await removeSample(db); return json({ ok: true }); }
+    return json({ ok: true, id: await addSample(db) });
   }
   if (path === 'tenants' && post) {
     if (!me.super) return json({ error: 'Not allowed.' }, 403);
     const name = text(b.name, 60, 'Restaurant name'), wa = digits(b.wa_phone_id) || null, token = text(b.wa_token, 1000, 'Token', false);
     if (wa && await db.prepare('SELECT 1 FROM tenants WHERE wa_phone_id=? AND id<>?').bind(wa, Number(b.id) || 0).first()) throw new Bad('That WhatsApp number is already connected to another restaurant.');
     if (!b.id && b.email) { email(b.email); password(b.password); if (await db.prepare('SELECT 1 FROM users WHERE email=?').bind(email(b.email)).first()) throw new Bad('That email already has a login.'); }
+    if (b.id && wa && await db.prepare('SELECT 1 FROM tenants WHERE id=? AND demo=1').bind(Number(b.id)).first()) throw new Bad('The demo restaurant cannot use a real WhatsApp number.');
     let id = Number(b.id);
     if (id) await db.prepare('UPDATE tenants SET name=?,active=?,wa_phone_id=? WHERE id=?').bind(name, b.active ? 1 : 0, wa, id).run();
     else {
@@ -178,7 +185,7 @@ export async function api(req, env, path) {
       db.prepare("SELECT COUNT(*) AS n,COALESCE(SUM(total),0) AS total,COALESCE(SUM(CASE WHEN paid=0 THEN total END),0) AS unpaid FROM orders WHERE tenant_id=? AND created_at>=? AND status NOT IN ('rejected','cancelled')").bind(tid, today).first(),
       db.prepare('SELECT id,email FROM users WHERE tenant_id=? ORDER BY id').bind(tid).all()
     ]);
-    return json({ tid, name: t.tenant.name, settings: t.s, is_open: isOpen(t.s), today: localDay(now(), t.s.tz), has_pay_key: !!t.tenant.pay_key, connected: !!t.tenant.wa_phone_id, staff, riders: rs, zones, failed: failed.results, unread: unread.n, sum, users: users.results,
+    return json({ tid, demo: isDemo(t), name: t.tenant.name, settings: t.s, is_open: isOpen(t.s), today: localDay(now(), t.s.tz), has_pay_key: !!t.tenant.pay_key, connected: !!t.tenant.wa_phone_id, staff, riders: rs, zones, failed: failed.results, unread: unread.n, sum, users: users.results,
       orders: orders.results.map(view), items: items.results.map(i => ({ ...i, variants: variants.filter(v => v.item_id === i.id), addons: addons.filter(v => v.item_id === i.id) })) });
   }
   if (post && (m = /^orders\/(\d+)\/(\w+)$/.exec(path))) {
@@ -231,7 +238,7 @@ export async function api(req, env, path) {
     return json({ orders: results.slice(0, 30).map(view), more: results.length > 30 });
   }
 
-  if (env.DEMO_MODE === 'true') {
+  if (isDemo(t)) {
     if (post && path === 'sim') {
       const phone = digits(b.phone);
       if (!validPhone(phone)) throw new Bad('Bad phone');

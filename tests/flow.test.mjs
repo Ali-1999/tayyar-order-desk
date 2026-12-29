@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, seed } from '../localdb.mjs';
 import app, { inbound, tidy } from '../src/index.mjs';
-import { escalate, act, pollPayments } from '../src/orders.mjs';
+import { escalate, act, pollPayments, reply as sendReply } from '../src/orders.mjs';
 import { cell } from '../src/api.mjs';
 import { toGraph } from '../src/whatsapp.mjs';
 import { T, detect } from '../src/i18n.mjs';
@@ -63,7 +63,7 @@ test('customer can reach a person, staff reply from WhatsApp, bot stays quiet', 
   const n = (await sent(env, C)).length; await type(env, C, 'biryani thanks'); assert.equal((await sent(env, C)).length, n + 1); assert.doesNotMatch((await last(env, C)).text, /Found/);
   await type(env, C, 'menu'); assert.ok((await last(env, C)).list);
   await env.DB.prepare("UPDATE sessions SET last_in_at='2020-01-01T00:00:00Z'").bind().run();
-  assert.equal((await call(env, `chats/${C}`, { text: 'hi' }, { 'x-tenant': '1' })).status, 409);
+  env.DEMO_MODE = 'false'; assert.equal(await sendReply(await context(env, 1), C, 'hi'), 'window');
 });
 test('languages: detected, complete, and inside WhatsApp limits', async () => {
   assert.equal(detect('مرحبا'), 'ar'); assert.equal(detect('مینو'), 'ur'); assert.equal(detect('hi'), 'en');
@@ -167,4 +167,23 @@ test('report, export, search, refund, tidy, secrets', async () => {
 test('messages respect WhatsApp limits', () => {
   const g = toGraph('1', { text: 'x'.repeat(2000), buttons: Array(5).fill({ id: 'a', title: 'a very long button title here' }) });
   assert.equal(g.interactive.action.buttons.length, 3); assert.ok(g.interactive.action.buttons[0].reply.title.length <= 20); assert.equal(g.interactive.body.text.length, 1024);
+});
+test('demo restaurant works on a live system, sends nothing, and never touches real data', async () => {
+  const env = await setup({ DEMO_MODE: 'false', ADMIN_PASSWORD: 'pw' }); let calls = 0;
+  const h = { cookie: (await call(env, 'login', { email: 'admin', password: 'pw' })).headers.get('set-cookie').split(';')[0] };
+  await withFetch(async () => { calls++; return reply({}); }, async () => {
+    const { id } = await (await call(env, 'tenants/sample', {}, h)).json(), th = { ...h, 'x-tenant': String(id) };
+    const st = await (await call(env, 'state', null, th)).json();
+    assert.equal(st.demo, true); assert.equal(st.items.length, 13); assert.equal(st.unread, 2); assert.equal(st.orders.filter(o => o.status === 'new').length, 2);
+    for (const o of st.orders) assert.equal(o.total, o.items.reduce((n, i) => n + i.price * i.qty, 0) + o.fee);
+    const from = new Date(Date.parse(st.today) - 13 * 864e5).toISOString().slice(0, 10), r = await (await call(env, `report?from=${from}&to=${st.today}`, null, th)).json();
+    assert.ok(r.orders > 60 && r.days.length >= 13);
+    assert.equal((await call(env, `orders/${st.orders.find(o => o.status === 'new').id}/accept`, {}, th)).status, 200);
+    assert.equal((await call(env, 'sim', { phone: C, text: 'hi' }, th)).status, 200); assert.equal((await call(env, 'sim', { phone: C, text: 'hi' }, { ...h, 'x-tenant': '1' })).status, 404);
+    assert.equal((await call(env, 'tenants', { id, name: 'x', active: true, wa_phone_id: '555' }, h)).status, 400);
+    await call(env, 'tenants/sample', {}, h); assert.equal((await env.DB.prepare('SELECT COUNT(*) n FROM tenants').bind().first()).n, 3);
+    await call(env, 'tenants/sample/delete', {}, h);
+  });
+  assert.equal(calls, 0);
+  for (const k of ['tenants', 'orders', 'items']) assert.equal((await env.DB.prepare(`SELECT COUNT(*) n FROM ${k}`).bind().first()).n, { tenants: 2, orders: 0, items: 7 }[k], k);
 });

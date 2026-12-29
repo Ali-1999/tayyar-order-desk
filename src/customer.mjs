@@ -1,4 +1,4 @@
-import { money, code, now, isOpen, vatOf } from './util.mjs';
+import { money, code, now, isOpen, vatOf, isDemo } from './util.mjs';
 import { tr, detect, LANGS } from './i18n.mjs';
 import { send } from './whatsapp.mjs';
 import { routeNew, act, chain } from './orders.mjs';
@@ -213,7 +213,7 @@ export async function customerMessage(t, phone, name, { id, text }) {
     let how = method === 'transfer' ? L('transfer', { ...v, d: s.transfer_details }) : '';
     if (method === 'link') {
       try {
-        const u = t.tenant.pay_key && t.env.DEMO_MODE !== 'true' ? await createInvoice(t, o) : s.link_template.replaceAll('{amount}', (total / 100).toFixed(2)).replaceAll('{order}', v.code);
+        const u = t.tenant.pay_key && !isDemo(t) ? await createInvoice(t, o) : s.link_template.replaceAll('{amount}', (total / 100).toFixed(2)).replaceAll('{order}', v.code);
         if (!u) throw new Error('No payment link configured');
         how = L('paylink', { u });
       } catch (e) { console.error(e); how = L('paylinkfail'); }

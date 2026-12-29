@@ -1,4 +1,4 @@
-import { context, money, code, now } from './util.mjs';
+import { context, money, code, now, isDemo } from './util.mjs';
 import { tr } from './i18n.mjs';
 import { send } from './whatsapp.mjs';
 import { isPaid } from './pay.mjs';
@@ -124,7 +124,7 @@ export async function pollPayments(env) {
 
 export async function reply(t, phone, text) {
   const ses = await t.db.prepare('SELECT * FROM sessions WHERE tenant_id=? AND phone=?').bind(t.tid, phone).first();
-  if (!ses?.last_in_at || Date.now() - Date.parse(ses.last_in_at) > 24 * 3600e3) return 'window';
+  if (!isDemo(t) && (!ses?.last_in_at || Date.now() - Date.parse(ses.last_in_at) > 24 * 3600e3)) return 'window';
   await t.db.prepare('UPDATE sessions SET human=1,unread=0 WHERE tenant_id=? AND phone=?').bind(t.tid, phone).run();
   return await send(t, phone, { text }) ? 'ok' : 'failed';
 }
