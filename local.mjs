@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { openDb, seed } from './localdb.mjs';
 import app from './src/index.mjs';
 import { escalate } from './src/orders.mjs';
-const env = { DB: openDb(process.env.DB_FILE || 'tayyar.db'), DEMO_MODE: 'true', ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '' };
+const env = { DB: openDb(process.env.DB_FILE || 'tayyar-demo.db'), DEMO_MODE: 'true', ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '', MASTER_KEY: process.env.MASTER_KEY || 'demo-only-key-never-use-this-live-000' };
 await seed(env.DB);
-const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/qrcode.js': ['qrcode.js', 'text/javascript'] };
 const port = Number(process.env.PORT || 8787);
 http.createServer(async (q, r) => {
   const f = files[q.url.split('?')[0]];

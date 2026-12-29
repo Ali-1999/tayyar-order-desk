@@ -1,91 +1,170 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, seed } from '../localdb.mjs';
-import app, { inbound } from '../src/index.mjs';
-import { escalate, act } from '../src/orders.mjs';
+import app, { inbound, tidy } from '../src/index.mjs';
+import { escalate, act, pollPayments } from '../src/orders.mjs';
+import { cell } from '../src/api.mjs';
 import { toGraph } from '../src/whatsapp.mjs';
-import { hmac } from '../src/util.mjs';
+import { T, detect } from '../src/i18n.mjs';
+import { hmac, context, isOpen, DEFAULTS, dayStart, seal, unseal } from '../src/util.mjs';
 
-const C = '966511111111', S1 = '966500000001', S2 = '966500000002', OW = '966500000009';
-async function setup(extra = {}) { const env = { DB: openDb(), DEMO_MODE: 'true', ...extra }; await seed(env.DB); return env; }
-const tap = (env, p, id) => inbound(env, p, 'Ali', { id, text: '' });
-const type = (env, p, text) => inbound(env, p, 'Ali', { id: '', text });
-const last = async (env, p) => JSON.parse((await env.DB.prepare("SELECT payload FROM messages WHERE phone=? AND dir='out' ORDER BY id DESC").bind(p).first()).payload);
-const orders = async env => (await env.DB.prepare('SELECT * FROM orders').bind().all()).results;
-async function order(env, get = 'pickup') {
-  await type(env, C, 'hi'); await tap(env, C, 'menu'); await tap(env, C, 'cat:1:0'); await tap(env, C, 'item:1'); await tap(env, C, 'var:1'); await tap(env, C, 'add:1:2');
-  await tap(env, C, 'checkout'); await tap(env, C, `get:${get}`);
-  if (get === 'delivery') await type(env, C, 'Olaya Street, building 12');
-  await tap(env, C, 'pay:cash');
+const C = '966511111111', S1 = '966500000001', S2 = '966500000002', OW = '966500000009', RD = '966500000005', KEY = 'k'.repeat(40);
+async function setup(extra = {}) { const env = { DB: openDb(), DEMO_MODE: 'true', MASTER_KEY: KEY, ...extra }; await seed(env.DB); return env; }
+const tap = async (env, p, id, tid = 1) => inbound(await context(env, tid), p, 'Ali', { id, text: '' });
+const type = async (env, p, text, tid = 1) => inbound(await context(env, tid), p, 'Ali', { id: '', text });
+const sent = async (env, p) => (await env.DB.prepare("SELECT payload FROM messages WHERE phone=? AND dir='out' ORDER BY id").bind(p).all()).results.map(r => JSON.parse(r.payload));
+const last = async (env, p) => (await sent(env, p)).at(-1);
+const orders = async env => (await env.DB.prepare('SELECT * FROM orders ORDER BY id').bind().all()).results;
+const conf = (env, k, v, tid = 1) => env.DB.prepare('INSERT INTO settings VALUES(?,?,?) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value').bind(tid, k, v).run();
+async function order(env, { get = 'pickup', note, pay = 'cash' } = {}) {
+  for (const x of ['menu', 'cat:1:0', 'item:1', 'var:1', 'add:1:2', 'checkout', `get:${get}`]) await tap(env, C, x);
+  if (get === 'delivery') { await tap(env, C, 'zone:1'); await type(env, C, 'Olaya Street, building 12'); }
+  note ? await type(env, C, note) : await tap(env, C, 'nonote');
+  await tap(env, C, `pay:${pay}`);
 }
-test('customer orders in chat, staff accepts, ready, picked up, paid', async () => {
-  const env = await setup(); await order(env);
-  let [o] = await orders(env);
-  assert.equal(o.total, 4800); assert.equal(o.name, 'Ali');
-  assert.deepEqual((await last(env, S1)).buttons.map(b => b.title), ['Accept', 'Reject']);
+const call = (env, p, body, h = {}) => app.fetch(new Request('https://x/api/' + p, body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...h } } : { headers: h }), env);
+const hook = async (env, value) => { const raw = JSON.stringify({ entry: [{ changes: [{ value }] }] }); return app.fetch(new Request('https://x/webhook/whatsapp', { method: 'POST', body: raw, headers: { 'x-hub-signature-256': 'sha256=' + await hmac(raw, 'k') } }), env); };
+async function withFetch(fn, run) { const old = globalThis.fetch; globalThis.fetch = fn; try { return await run(); } finally { globalThis.fetch = old; } }
+const reply = (o, status = 200) => new Response(JSON.stringify(o), { status });
+
+test('pickup order, note, accept, ready, collected, paid', async () => {
+  const env = await setup(); await order(env, { note: 'no onions' });
+  let [o] = await orders(env); assert.equal(o.total, 4800); assert.equal(o.no, 1001); assert.equal(o.note, 'no onions'); assert.equal(o.vat, 626);
+  assert.match((await last(env, S1)).text, /no onions/);
   await tap(env, S1, 's:accept:1'); assert.match((await last(env, C)).text, /confirmed/);
   await tap(env, S1, 's:ready:1'); assert.match((await last(env, C)).text, /collect/);
   await tap(env, S1, 's:done:1'); await tap(env, S1, 's:paid:1');
-  [o] = await orders(env); assert.equal(o.status, 'done'); assert.equal(o.paid, 1);
+  [o] = await orders(env); assert.equal(o.status, 'done'); assert.equal(o.paid, 1); assert.ok(o.accepted_at);
 });
-test('delivery takes an address and adds the fee', async () => {
-  const env = await setup(); await order(env, 'delivery');
-  const [o] = await orders(env); assert.equal(o.total, 5800); assert.match(o.address, /Olaya/);
+test('delivery area sets the fee and minimum; rider gets it and delivers', async () => {
+  const env = await setup(); await order(env, { get: 'delivery' });
+  let [o] = await orders(env); assert.equal(o.total, 5800); assert.equal(o.zone, 'Olaya');
+  await tap(env, RD, 's:done:1'); assert.equal((await orders(env))[0].status, 'new');
+  await tap(env, S1, 's:accept:1'); await tap(env, S1, 's:ready:1'); await tap(env, S1, 's:rider:1');
+  await tap(env, S1, (await last(env, S1)).list.rows[0].id);
+  assert.match((await last(env, C)).text, /Kamran/); assert.match((await last(env, RD)).text, /T1001/);
+  await tap(env, RD, 's:done:1'); assert.equal((await orders(env))[0].status, 'done');
+  await tap(env, C, 'add:7:1'); await tap(env, C, 'zone:2'); assert.match((await last(env, C)).text, /minimum/);
 });
-test('typed quantity and search work', async () => {
-  const env = await setup();
-  await type(env, C, 'biryani'); assert.equal((await last(env, C)).list.rows[0].title, 'Chicken biryani');
-  await tap(env, C, 'var:4'); await type(env, C, '7'); assert.match((await last(env, C)).text, /7 × Chicken biryani/);
-  await tap(env, C, 'var:4'); await type(env, C, '999'); assert.match((await last(env, C)).text, /1 to 50/);
+test('extras change the price and stay separate in the cart', async () => {
+  const env = await setup(); await tap(env, C, 'var:4'); await tap(env, C, 'ex:4:3'); await tap(env, C, 'exd:4'); await type(env, C, '2'); await tap(env, C, 'add:4:1');
+  const x = (await last(env, C)).text; assert.match(x, /2 × Chicken biryani \(Single\) \+ Extra raita: SAR 44.00/); assert.match(x, /1 × Chicken biryani \(Single\): SAR 19.00/);
 });
-test('double tap on pay makes one order', async () => {
+test('order again and customer cancel', async () => {
+  const env = await setup(); await order(env); await tap(env, C, 'orders'); assert.equal((await last(env, C)).buttons[0].id, 'cancel:1');
+  await inbound(await context(env, 1), '966522222222', 'Other', { id: 'cancel:1', text: '' }); assert.equal((await orders(env))[0].status, 'new');
+  await tap(env, C, 'cancel:1'); assert.equal((await orders(env))[0].status, 'cancelled'); assert.match((await last(env, S1)).text, /cancelled by the customer/);
+  await tap(env, C, 'again'); assert.match((await last(env, C)).text, /2 × Chicken tikka/);
+});
+test('customer can reach a person, staff reply from WhatsApp, bot stays quiet', async () => {
+  const env = await setup(); await type(env, C, 'where is my parcel?'); assert.equal((await last(env, C)).buttons[0].id, 'talk');
+  await tap(env, C, 'talk'); assert.match((await last(env, S1)).text, /where is my parcel/);
+  await tap(env, S1, `s:reply:${C}`); await type(env, S1, 'On its way!'); assert.equal((await last(env, C)).text, 'On its way!');
+  const n = (await sent(env, C)).length; await type(env, C, 'biryani thanks'); assert.equal((await sent(env, C)).length, n + 1); assert.doesNotMatch((await last(env, C)).text, /Found/);
+  await type(env, C, 'menu'); assert.ok((await last(env, C)).list);
+  await env.DB.prepare("UPDATE sessions SET last_in_at='2020-01-01T00:00:00Z'").bind().run();
+  assert.equal((await call(env, `chats/${C}`, { text: 'hi' }, { 'x-tenant': '1' })).status, 409);
+});
+test('languages: detected, complete, and inside WhatsApp limits', async () => {
+  assert.equal(detect('مرحبا'), 'ar'); assert.equal(detect('مینو'), 'ur'); assert.equal(detect('hi'), 'en');
+  for (const l of ['ar', 'ur']) {
+    assert.deepEqual(Object.keys(T[l]).sort(), Object.keys(T.en).sort());
+    for (const k of Object.keys(T.en)) assert.deepEqual((T[l][k].match(/\{\w+\}/g) || []).sort(), (T.en[k].match(/\{\w+\}/g) || []).sort(), `${l}.${k}`);
+  }
+  for (const l of Object.keys(T)) for (const [k, v] of Object.entries(T[l])) if (/^bs?_/.test(k)) assert.ok([...v.replace('{code}', 'T1001')].length <= 20, `${l}.${k}`);
+  const env = await setup(); await type(env, C, 'مرحبا'); assert.match((await last(env, C)).text, /أهلاً/); await tap(env, C, 'lang:ur'); assert.match((await last(env, C)).text, /خوش آمدید/);
+});
+test('escalation goes staff 1, staff 2, owner, then stops; riders are skipped', async () => {
+  const env = await setup(); await order(env); const at = m => new Date(Date.now() + m * 60000);
+  assert.equal(await escalate(env, at(4)), 0);
+  assert.equal(await escalate(env, at(5.1)), 1); assert.match((await last(env, S2)).text, /T1001/);
+  assert.equal(await escalate(env, at(10.2)), 1); assert.match((await last(env, OW)).text, /T1001/);
+  assert.equal(await escalate(env, at(60)), 0); assert.equal(await last(env, RD), undefined);
+});
+test('first Accept wins; steps cannot be skipped; customers cannot act as staff; double tap is one order', async () => {
   const env = await setup(); await order(env); await tap(env, C, 'pay:cash'); assert.equal((await orders(env)).length, 1);
-});
-test('unanswered order moves staff 1, staff 2, owner, then stops', async () => {
-  const env = await setup(); await order(env);
-  const t = m => new Date(Date.now() + m * 60000);
-  assert.equal(await escalate(env, t(4)), 0);
-  assert.equal(await escalate(env, t(5.1)), 1); assert.match((await last(env, S2)).text, /T1001/);
-  assert.equal(await escalate(env, t(10.2)), 1); assert.match((await last(env, OW)).text, /T1001/);
-  assert.equal(await escalate(env, t(60)), 0);
-});
-test('only the first Accept wins and accepted orders do not escalate', async () => {
-  const env = await setup(); await order(env);
-  await tap(env, S2, 's:accept:1'); await tap(env, S1, 's:accept:1');
-  assert.match((await last(env, S1)).text, /already accepted \(Sana\)/);
-  assert.equal(await escalate(env, new Date(Date.now() + 9e6)), 0);
-});
-test('steps cannot be skipped and customers cannot use staff actions', async () => {
-  const env = await setup(); await order(env);
-  assert.ok((await act(env, 1, 'done', 'x')).error); assert.ok((await act(env, 1, 'constructor', 'x')).error);
   await tap(env, C, 's:accept:1'); assert.equal((await orders(env))[0].status, 'new');
+  const t = await context(env, 1); assert.ok((await act(t, 1, 'done', 'x')).error); assert.ok((await act(t, 1, 'constructor', 'x')).error);
+  await tap(env, S2, 's:accept:1'); await tap(env, S1, 's:accept:1'); assert.match((await last(env, S1)).text, /already.*Sana/);
 });
-test('closed shop and unavailable items block checkout', async () => {
-  const env = await setup(); await tap(env, C, 'add:1:1');
-  await env.DB.prepare("INSERT INTO settings VALUES('open','0')").bind().run();
-  await tap(env, C, 'checkout'); assert.match((await last(env, C)).text, /closed/);
-  await env.DB.prepare("UPDATE settings SET value='1' WHERE key='open'").bind().run();
-  await tap(env, C, 'get:pickup'); await env.DB.prepare('UPDATE items SET available=0 WHERE id=1').bind().run();
+test('a message Meta later fails to deliver moves the order on and raises an alert', async () => {
+  const env = await setup({ DEMO_MODE: 'false', WHATSAPP_APP_SECRET: 'k', WHATSAPP_TOKEN: 'tok', ADMIN_PASSWORD: 'pw' });
+  await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  let n = 0; await withFetch(async () => reply({ messages: [{ id: 'w' + ++n }] }), async () => {
+    await order(env);
+    const m = await env.DB.prepare('SELECT wamid FROM messages WHERE phone=?').bind(S1).first();
+    await hook(env, { metadata: { phone_number_id: '111' }, statuses: [{ id: m.wamid, status: 'failed', errors: [{ code: 131047, title: 'Re-engagement message' }] }] });
+  });
+  assert.match((await last(env, S2)).text, /T1001/);
+  assert.match((await env.DB.prepare('SELECT error FROM messages WHERE phone=? AND error IS NOT NULL').bind(S1).first()).error, /131047/);
+});
+test('online payment is confirmed only when Moyasar itself says so', async () => {
+  const env = await setup({ DEMO_MODE: 'false', WHATSAPP_TOKEN: 'tok', PUBLIC_URL: 'https://shop.example' });
+  await env.DB.prepare("UPDATE tenants SET wa_phone_id='111',pay_key=? WHERE id=1").bind(await seal(env, 'sk_test_abcdefghijk')).run();
+  let status = 'initiated', amount = 4800, made;
+  await withFetch(async (u, o) => {
+    if (!String(u).includes('moyasar')) return reply({ messages: [{ id: 'w' }] });
+    assert.equal(o.headers.Authorization, 'Basic ' + btoa('sk_test_abcdefghijk:'));
+    if (o.method === 'POST') { made = JSON.parse(o.body); return reply({ id: 'inv1', url: 'https://pay.example/inv1' }); }
+    return reply({ id: 'inv1', status, amount, currency: 'SAR' });
+  }, async () => {
+    await order(env, { pay: 'link' }); assert.equal(made.amount, 4800); assert.match((await last(env, C)).text, /pay\.example/);
+    const cb = () => app.fetch(new Request('https://x/pay/moyasar/1', { method: 'POST', body: '{"status":"paid"}' }), env);
+    await cb(); assert.equal((await orders(env))[0].paid, 0);
+    status = 'paid'; amount = 100; await cb(); assert.equal((await orders(env))[0].paid, 0);
+    amount = 4800; await pollPayments(env); assert.equal((await orders(env))[0].paid, 1); assert.match((await last(env, C)).text, /Payment received/);
+  });
+});
+test('opening hours, including past midnight', () => {
+  const s = { ...DEFAULTS, hours_on: '1', hours: JSON.stringify(Array(7).fill({ on: 1, from: '18:00', to: '02:00' })) };
+  assert.equal(isOpen(s, new Date('2026-12-29T17:00:00Z')), true); assert.equal(isOpen(s, new Date('2026-12-29T22:30:00Z')), true); assert.equal(isOpen(s, new Date('2026-12-29T10:00:00Z')), false);
+  assert.equal(isOpen({ ...s, open: '0' }, new Date('2026-12-29T17:00:00Z')), false);
+  assert.equal(dayStart('2026-12-29', 'Asia/Riyadh'), '2026-12-28T21:00:00.000Z'); assert.equal(dayStart('2026-07-01', 'Europe/London'), '2026-06-30T23:00:00.000Z');
+});
+test('closed shop and unavailable items block the order', async () => {
+  const env = await setup(); await tap(env, C, 'add:1:1'); await conf(env, 'open', '0'); await tap(env, C, 'checkout'); assert.match((await last(env, C)).text, /closed/);
+  await conf(env, 'open', '1'); await tap(env, C, 'get:pickup'); await tap(env, C, 'nonote'); await env.DB.prepare('UPDATE items SET available=0 WHERE id=1').bind().run();
   await tap(env, C, 'pay:cash'); assert.equal((await orders(env)).length, 0);
+});
+test('restaurants are fully separate', async () => {
+  const env = await setup({ ADMIN_PASSWORD: 'pw' }); await order(env);
+  await tap(env, C, 'item:1', 2); assert.match((await last(env, C)).text, /no longer available/);
+  const admin = { cookie: (await call(env, 'login', { email: 'admin', password: 'pw' })).headers.get('set-cookie').split(';')[0] };
+  assert.equal((await call(env, 'users', { email: 'b@x.com', password: 'long-enough-1' }, { ...admin, 'x-tenant': '2' })).status, 200);
+  const mgr = { cookie: (await call(env, 'login', { email: 'B@x.com', password: 'long-enough-1' })).headers.get('set-cookie').split(';')[0], 'x-tenant': '1' };
+  const st = await (await call(env, 'state', null, mgr)).json(); assert.equal(st.tid, 2); assert.equal(st.orders.length, 0); assert.ok(!JSON.stringify(st).includes('"hash"'));
+  assert.equal((await call(env, 'orders/1/accept', {}, mgr)).status, 409); assert.equal((await call(env, 'tenants', { name: 'x' }, mgr)).status, 403);
+  await call(env, 'items/delete', { id: 1 }, mgr); assert.equal((await env.DB.prepare('SELECT deleted FROM items WHERE id=1').bind().first()).deleted, 0);
+  assert.equal((await call(env, 'items', { id: 1, name: 'h', category: 'c', variants: [{ price: 1 }] }, mgr)).status, 400);
+  await env.DB.prepare('UPDATE tenants SET active=0 WHERE id=2').bind().run(); assert.equal((await call(env, 'state', null, mgr)).status, 401);
+});
+test('sign-in locks after five wrong tries, and fails closed when not set up', async () => {
+  const env = await setup({ ADMIN_PASSWORD: 'pw', DEMO_MODE: 'false' });
+  assert.equal((await call(env, 'state')).status, 401);
+  for (let i = 0; i < 5; i++) assert.equal((await call(env, 'login', { email: 'admin', password: 'no' })).status, 401);
+  assert.equal((await call(env, 'login', { email: 'admin', password: 'pw' })).status, 429);
+  assert.equal((await call(env, 'me', null, { cookie: 'tayyar=0.9999999999999.bad' })).status, 401);
+  delete env.ADMIN_PASSWORD; assert.equal((await call(env, 'login', { email: 'admin', password: '' })).status, 503); assert.equal((await call(env, 'me')).status, 401);
+});
+test('webhook: signature, unknown numbers, repeats', async () => {
+  const env = await setup({ WHATSAPP_APP_SECRET: 'k' }); await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  assert.equal((await app.fetch(new Request('https://x/webhook/whatsapp', { method: 'POST', body: '{}', headers: { 'x-hub-signature-256': 'sha256=bad' } }), env)).status, 401);
+  const v = id => ({ metadata: { phone_number_id: id }, contacts: [{ wa_id: C, profile: { name: 'Ali' } }], messages: [{ id: 'm1', from: C, type: 'text', text: { body: 'hi' } }] });
+  await hook(env, v('999')); assert.equal((await sent(env, C)).length, 0); await hook(env, v('111')); await hook(env, v('111')); assert.equal((await sent(env, C)).length, 1);
+});
+test('report, export, search, refund, tidy, secrets', async () => {
+  const env = await setup(), h = { 'x-tenant': '1' }; await order(env); await order(env, { note: '=1+1' });
+  const t = await context(env, 1); await act(t, 1, 'accept', 'x'); await act(t, 1, 'paid', 'x'); await act(t, 1, 'cancel', 'x'); assert.match((await last(env, C)).text, /refund/);
+  assert.equal((await act(t, 1, 'refunded', 'x')).order.paid, 2);
+  const day = (await (await call(env, 'state', null, h)).json()).today, r = await (await call(env, `report?from=${day}&to=${day}`, null, h)).json();
+  assert.equal(r.orders, 1); assert.equal(r.lost, 1); assert.equal(r.total, 4800); assert.equal(r.top[0].qty, 2);
+  const csv = await (await call(env, `export?from=${day}&to=${day}`, null, h)).text(); assert.match(csv, /"'=1\+1"/); assert.equal(cell('a"b'), '"a""b"');
+  assert.equal((await (await call(env, 'search?q=T1002', null, h)).json()).orders.length, 1);
+  assert.equal((await call(env, 'report?from=2020-01-01&to=2026-01-01', null, h)).status, 400);
+  await tidy(env, -1); assert.equal((await sent(env, C)).length, 0);
+  assert.equal(await unseal(env, await seal(env, 'secret')), 'secret');
 });
 test('messages respect WhatsApp limits', () => {
   const g = toGraph('1', { text: 'x'.repeat(2000), buttons: Array(5).fill({ id: 'a', title: 'a very long button title here' }) });
   assert.equal(g.interactive.action.buttons.length, 3); assert.ok(g.interactive.action.buttons[0].reply.title.length <= 20); assert.equal(g.interactive.body.text.length, 1024);
-});
-test('webhook needs a valid signature and ignores repeats', async () => {
-  const env = await setup({ WHATSAPP_APP_SECRET: 'k' });
-  const raw = JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ wa_id: C, profile: { name: 'Ali' } }], messages: [{ id: 'm1', from: C, type: 'text', text: { body: 'hi' } }] } }] }] });
-  const hit = sig => app.fetch(new Request('https://x/webhook/whatsapp', { method: 'POST', body: raw, headers: { 'x-hub-signature-256': sig } }), env);
-  assert.equal((await hit('sha256=bad')).status, 401);
-  const good = 'sha256=' + await hmac(raw, 'k'); await hit(good); await hit(good);
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM messages WHERE dir='out'").bind().first()).n, 1);
-});
-test('dashboard is locked without the password, and simulator is off when live', async () => {
-  const env = await setup({ ADMIN_PASSWORD: 'pw', DEMO_MODE: 'false' });
-  const go = (p, body, cookie = '') => app.fetch(new Request('https://x/api/' + p, body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', cookie } } : { headers: { cookie } }), env);
-  assert.equal((await go('state')).status, 401); assert.equal((await go('login', { password: 'no' })).status, 401);
-  const cookie = (await go('login', { password: 'pw' })).headers.get('set-cookie').split(';')[0];
-  assert.equal((await go('state', null, cookie)).status, 200); assert.equal((await go('sim', { phone: C, text: 'hi' }, cookie)).status, 404);
-  assert.equal((await go('state', null, 'tayyar=9999999999999.bad')).status, 401);
-  delete env.ADMIN_PASSWORD; assert.equal((await go('state')).status, 401);
 });

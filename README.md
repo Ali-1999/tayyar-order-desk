@@ -1,18 +1,22 @@
 # Tayyar: WhatsApp order desk
 
-Customers order inside a WhatsApp chat. Staff answer with one tap. The owner sees everything on one screen.
+Customers order inside a WhatsApp chat. Staff answer with one tap. Each restaurant runs everything from one dashboard, and you can host many restaurants in one system.
 
-- **Customer:** sends "hi", browses or searches the menu, picks size and quantity, edits the cart, chooses pickup or delivery, then cash, bank transfer or payment link. Gets a message at every step.
-- **Staff:** each order arrives with Accept / Reject, then Ready, then Picked up or Delivered, plus Mark paid.
-- **Nobody answers?** After 5 minutes (adjustable) the order moves to the next person, and finally to the owner.
-- **Owner dashboard:** live order board, order details and history, menu, stock switch, staff order, payment and delivery settings, open/closed switch.
+**Customers:** menu and search, sizes, extras, kitchen note, pickup or delivery by area, cash / bank transfer / online payment, order again, cancel before it is accepted, talk to a person. English, Arabic and Urdu.
+
+**Staff and riders, in WhatsApp:** Accept, Reject, Ready, Send with rider, Delivered, Mark paid, and Reply to customers. If nobody answers in 5 minutes (adjustable), or WhatsApp could not deliver the message, the order moves to the next person and finally the owner.
+
+**Dashboard:** live order board, chats, menu and stock, team, opening hours, delivery areas with fees and minimums, reports, CSV download for Excel, receipts, separate logins, delivery failure warnings.
+
+**Platform admin:** add, pause and open restaurants. Each has its own menu, orders, customers, WhatsApp number, payment key and logins.
 
 ## Requirements
 
 | For | You need |
 |---|---|
 | Demo on a computer | Node.js 22.13 or newer. No install step, no accounts |
-| Live use | A Cloudflare account, a Meta developer app with WhatsApp Cloud API, and a phone number for it |
+| Live use | Cloudflare account, a Meta developer app with WhatsApp Cloud API, one phone number per restaurant |
+| Automatic online payment | A Moyasar account (optional) |
 
 ## Run the demo
 
@@ -22,26 +26,36 @@ cd tayyar-order-desk
 npm run demo
 ```
 
-Open http://localhost:8787 and choose **Try it**: customer, staff and owner phones side by side. Nothing is sent to WhatsApp. Delete `tayyar.db` to start fresh.
+Open http://localhost:8787 and choose **Try it**. Nothing is sent to WhatsApp. Delete `tayyar-demo.db` to start fresh.
 
 ## Go live
 
 1. `npm install`, then `npx wrangler login`
 2. `npx wrangler d1 create tayyar-db` and put the ID in `wrangler.toml`
 3. `npm run db:migrate`
-4. Run `npx wrangler secret put NAME` for each of: `ADMIN_PASSWORD` (long and random), `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`
-5. `npm run deploy`
-6. In the Meta app set the webhook to `https://<your-worker>/webhook/whatsapp` with the same verify token, and subscribe to `messages`
-7. Sign in to the dashboard and add your menu, staff and settings
+4. Run `npx wrangler secret put NAME` for each:
+   - `ADMIN_PASSWORD`: long and random. Sign in with the email `admin`
+   - `MASTER_KEY`: 32 or more random characters. It protects sessions and encrypts saved tokens. **Keep a copy; if it changes, saved tokens must be entered again**
+   - `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`
+   - `WHATSAPP_TOKEN`: optional shared token, if one token covers every restaurant
+5. `npm run deploy`, then set `PUBLIC_URL` in `wrangler.toml` to your address and deploy again
+6. In the Meta app set the webhook to `https://<your-address>/webhook/whatsapp`, use the same verify token, and subscribe to `messages`
+7. Sign in, open **Restaurants**, and add each one with its WhatsApp phone number ID
+8. Test every step with your own phone before giving it to a restaurant
 
 ## Know before going live
 
-- **24-hour rule:** WhatsApp only allows normal messages to someone who wrote to you in the last 24 hours. Staff should send "hi" at the start of each shift. Or create an approved template with one body variable (the order code) and set its name as the secret `STAFF_TEMPLATE`; staff reply to it to see the order.
-- **Payments:** there is no gateway integration. The app sends your transfer details or link, and a person presses Mark paid after checking the money arrived.
-- **Costs:** Cloudflare has a free tier and Meta may charge for some messages. Check current pricing for both.
-- **Not yet tested with a real WhatsApp number.** The tests cover the logic, not Meta's servers. Try it with your own phone first.
-- Keep `DEMO_MODE` set to `"false"` when live. Never commit tokens.
+- **Not yet tested with a real WhatsApp number or a real Moyasar account.** The tests use stand-ins for both. Start with a Moyasar test key.
+- **24-hour rule:** WhatsApp only delivers normal messages to people who wrote in the last 24 hours. Staff and riders should send "hi" at the start of a shift, or set up an approved template with one body variable (the order number) and enter its name in Settings.
+- **Payments:** Moyasar orders are marked paid only after the server checks with Moyasar. Cash, transfers and your own payment link are marked by hand. Refunds are made in your bank or Moyasar; the dashboard only records them.
+- **VAT:** receipts include the basic invoice QR code. This is not connected to ZATCA's Fatoora platform (phase 2 e-invoicing). Ask an accountant what your restaurant needs.
+- **Arabic and Urdu texts** should be read by a native speaker first. They are all in `src/i18n.mjs`. Menu names appear as you type them, and the dashboard is in English.
+- **Privacy:** chat messages are deleted after 90 days (`KEEP_MESSAGES_DAYS`). Orders are kept.
+- Currencies with three decimals (KWD, BHD, OMR) are not supported.
+- Costs: check current Cloudflare, Meta and Moyasar pricing.
 
 ## Tests
 
 `npm test`
+
+QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase (MIT).

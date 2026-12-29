@@ -1,4 +1,4 @@
-import { cut } from './util.mjs';
+import { cut, now, unseal } from './util.mjs';
 // Internal message: {text, image?, buttons?:[{id,title}], list?:{button,rows:[{id,title,description?}]}}
 // WhatsApp limits: 3 buttons (20 chars), 10 list rows (24/72 chars), 1024-char interactive body.
 export function toGraph(to, m) {
@@ -9,23 +9,28 @@ export function toGraph(to, m) {
   return { ...base, type: 'text', text: { body: cut(m.text, 4096) } };
 }
 
-export async function send(env, to, message) {
-  let m = message, error = null;
+export async function send(t, to, message, orderId = null) {
+  const { env, db, tid, s } = t;
+  let m = message, error = null, wamid = null;
   if (env.DEMO_MODE !== 'true') {
     // Meta only allows free-form messages within 24h of the person's last message.
-    const st = await env.DB.prepare('SELECT last_in_at FROM staff WHERE phone=?').bind(to).first();
-    if (st && env.STAFF_TEMPLATE && (!st.last_in_at || Date.now() - Date.parse(st.last_in_at) > 23.5 * 3600e3)) {
-      m = { text: message.text, template: env.STAFF_TEMPLATE, language: env.TEMPLATE_LANGUAGE || 'en', param: message.ref || 'update' };
+    const st = await db.prepare('SELECT last_in_at FROM staff WHERE tenant_id=? AND phone=?').bind(tid, to).first();
+    if (st && s.staff_template && (!st.last_in_at || Date.now() - Date.parse(st.last_in_at) > 23.5 * 3600e3)) {
+      m = { text: message.text, template: s.staff_template, language: env.TEMPLATE_LANGUAGE || 'en', param: message.ref || 'update' };
     }
     try {
-      const res = await fetch(`https://graph.facebook.com/${env.GRAPH_API_VERSION || 'v23.0'}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
-        method: 'POST', headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(toGraph(to, m))
+      const token = await unseal(env, t.tenant.wa_token) || env.WHATSAPP_TOKEN;
+      if (!token || !t.tenant.wa_phone_id) throw new Error('WhatsApp is not connected for this restaurant');
+      const res = await fetch(`https://graph.facebook.com/${env.GRAPH_API_VERSION || 'v23.0'}/${t.tenant.wa_phone_id}/messages`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(toGraph(to, m))
       });
-      if (!res.ok) error = `Meta HTTP ${res.status}: ${(await res.text()).slice(0, 400)}`;
+      const body = await res.json().catch(() => ({}));
+      if (res.ok) wamid = body.messages?.[0]?.id || null;
+      else error = `Meta HTTP ${res.status}: ${body.error?.message || 'unknown error'}`.slice(0, 400);
     } catch (e) { error = String(e.message).slice(0, 400); }
   }
   // A failed send is recorded, never thrown: the order itself must survive it.
-  await env.DB.prepare("INSERT INTO messages(phone,dir,payload,error,at) VALUES(?,'out',?,?,?)").bind(to, JSON.stringify(m), error, new Date().toISOString()).run();
+  await db.prepare("INSERT INTO messages(tenant_id,phone,dir,payload,wamid,order_id,error,at) VALUES(?,?,'out',?,?,?,?,?)").bind(tid, to, JSON.stringify(m), wamid, orderId, error, now()).run();
   return !error;
 }
 
