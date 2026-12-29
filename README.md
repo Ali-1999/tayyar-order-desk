@@ -30,15 +30,15 @@ Open http://localhost:8787 and choose **Try it**. Nothing is sent to WhatsApp. D
 
 ## Go live
 
-1. `npm install`, then `npx wrangler login`
-2. `npx wrangler d1 create tayyar-db` and put the ID in `wrangler.toml`
-3. `npm run db:migrate`
-4. Run `npx wrangler secret put NAME` for each:
+1. In Cloudflare open **Workers & Pages**, create a **Worker** from this GitHub repository (not a Pages project) and name it `tayyar-order-desk`
+2. Leave the build command empty and use `npx wrangler deploy` as the deploy command. The database and its tables are created for you
+3. Or from a computer: `npm install`, `npx wrangler login`, `npm run deploy`
+4. In the Worker open **Settings > Variables and Secrets** and add each of these as a **Secret** (or run `npx wrangler secret put NAME`):
    - `ADMIN_PASSWORD`: long and random. Sign in with the email `admin`
    - `MASTER_KEY`: 32 or more random characters. It protects sessions and encrypts saved tokens. **Keep a copy; if it changes, saved tokens must be entered again**
    - `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`
    - `WHATSAPP_TOKEN`: optional shared token, if one token covers every restaurant
-5. `npm run deploy`, then set `PUBLIC_URL` in `wrangler.toml` to your address and deploy again
+5. Set `PUBLIC_URL` in `wrangler.toml` to your address and push
 6. In the Meta app set the webhook to `https://<your-address>/webhook/whatsapp`, use the same verify token, and subscribe to `messages`
 7. Sign in, open **Restaurants**, and add each one with its WhatsApp phone number ID
 8. Test every step with your own phone before giving it to a restaurant

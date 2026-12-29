@@ -1,5 +1,5 @@
-name = "tayyar"
-main = "src/index.mjs"
+name = "tayyar-order-desk"
+main = "src/worker.mjs"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
@@ -17,8 +17,8 @@ PUBLIC_URL = ""
 KEEP_MESSAGES_DAYS = "90"
 TEMPLATE_LANGUAGE = "en"
 
+# No database_id on purpose: Cloudflare creates the database on the first deploy.
 [[d1_databases]]
 binding = "DB"
 database_name = "tayyar-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
 migrations_dir = "migrations"

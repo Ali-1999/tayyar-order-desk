@@ -1,4 +1,4 @@
-CREATE TABLE tenants (
+CREATE TABLE IF NOT EXISTS tenants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
@@ -7,17 +7,17 @@ CREATE TABLE tenants (
   pay_key TEXT NOT NULL DEFAULT '',   -- encrypted
   created_at TEXT NOT NULL
 );
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL REFERENCES tenants(id),
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   salt TEXT NOT NULL,
   hash TEXT NOT NULL
 );
-CREATE TABLE login_attempts (key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset_at TEXT NOT NULL);
-CREATE TABLE settings (tenant_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(tenant_id, key));
-CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL);
-CREATE TABLE items (
+CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, n INTEGER NOT NULL, reset_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (tenant_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(tenant_id, key));
+CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
   category_id INTEGER NOT NULL REFERENCES categories(id),
@@ -27,32 +27,32 @@ CREATE TABLE items (
   available INTEGER NOT NULL DEFAULT 1,
   deleted INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX idx_items_tenant ON items(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_items_tenant ON items(tenant_id);
 -- Prices are whole numbers in the smallest unit (halalas, paisa, pence).
-CREATE TABLE variants (
+CREATE TABLE IF NOT EXISTS variants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   item_id INTEGER NOT NULL REFERENCES items(id),
   name TEXT NOT NULL DEFAULT '',
   price INTEGER NOT NULL CHECK(price >= 0),
   deleted INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX idx_variants_item ON variants(item_id);
-CREATE TABLE addons (
+CREATE INDEX IF NOT EXISTS idx_variants_item ON variants(item_id);
+CREATE TABLE IF NOT EXISTS addons (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   item_id INTEGER NOT NULL REFERENCES items(id),
   name TEXT NOT NULL,
   price INTEGER NOT NULL CHECK(price >= 0),
   deleted INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX idx_addons_item ON addons(item_id);
-CREATE TABLE zones (
+CREATE INDEX IF NOT EXISTS idx_addons_item ON addons(item_id);
+CREATE TABLE IF NOT EXISTS zones (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   fee INTEGER NOT NULL,
   min_order INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE staff (
+CREATE TABLE IF NOT EXISTS staff (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
   name TEXT NOT NULL,
@@ -64,7 +64,7 @@ CREATE TABLE staff (
   last_in_at TEXT,
   UNIQUE(tenant_id, phone)
 );
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
   tenant_id INTEGER NOT NULL,
   phone TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
@@ -77,7 +77,7 @@ CREATE TABLE sessions (
   last_in_at TEXT,
   PRIMARY KEY(tenant_id, phone)
 );
-CREATE TABLE orders (
+CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
   no INTEGER NOT NULL,
@@ -105,11 +105,11 @@ CREATE TABLE orders (
   accepted_at TEXT,
   UNIQUE(tenant_id, no)
 );
-CREATE INDEX idx_orders_live ON orders(tenant_id, status);
-CREATE INDEX idx_orders_wait ON orders(status, escalate_at);
-CREATE INDEX idx_orders_time ON orders(tenant_id, created_at);
-CREATE INDEX idx_orders_phone ON orders(tenant_id, phone);
-CREATE TABLE messages (
+CREATE INDEX IF NOT EXISTS idx_orders_live ON orders(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_orders_wait ON orders(status, escalate_at);
+CREATE INDEX IF NOT EXISTS idx_orders_time ON orders(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(tenant_id, phone);
+CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
   phone TEXT NOT NULL,
@@ -120,6 +120,6 @@ CREATE TABLE messages (
   error TEXT,
   at TEXT NOT NULL
 );
-CREATE INDEX idx_messages_phone ON messages(tenant_id, phone, id);
-CREATE INDEX idx_messages_wamid ON messages(wamid);
-CREATE TABLE webhook_events (event_id TEXT PRIMARY KEY, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_messages_phone ON messages(tenant_id, phone, id);
+CREATE INDEX IF NOT EXISTS idx_messages_wamid ON messages(wamid);
+CREATE TABLE IF NOT EXISTS webhook_events (event_id TEXT PRIMARY KEY, at TEXT NOT NULL);
