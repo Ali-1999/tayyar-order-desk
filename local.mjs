@@ -2,7 +2,8 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { openDb, seed } from './localdb.mjs';
-import app from './src/index.mjs';
+import app, { HANDLERS } from './src/index.mjs';
+import { runJobs } from './src/jobs.mjs';
 import { escalate } from './src/orders.mjs';
 const env = { DB: openDb(process.env.DB_FILE || 'tayyar-demo.db'), DEMO_MODE: 'true', ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '', MASTER_KEY: process.env.MASTER_KEY || 'demo-only-key-never-use-this-live-000' };
 await seed(env.DB);
@@ -15,4 +16,4 @@ http.createServer(async (q, r) => {
   const res = await app.fetch(new Request(`http://localhost:${port}${q.url}`, { method: q.method, headers: q.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env);
   r.writeHead(res.status, Object.fromEntries(res.headers)); r.end(Buffer.from(await res.arrayBuffer()));
 }).listen(port, '127.0.0.1', () => console.log(`Tayyar demo: http://localhost:${port}`));
-setInterval(() => escalate(env).catch(console.error), 15000);
+setInterval(() => runJobs(env, HANDLERS).then(() => escalate(env)).catch(console.error), 15000);

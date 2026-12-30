@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 export function openDb(file = ':memory:') {
   const raw = new DatabaseSync(file);
   if (!raw.prepare("SELECT 1 FROM sqlite_master WHERE name='orders'").get()) raw.exec(readFileSync(new URL('./migrations/0001_init.sql', import.meta.url), 'utf8'));
+  if (!raw.prepare("SELECT 1 FROM sqlite_master WHERE name='jobs'").get()) raw.exec(readFileSync(new URL('./migrations/0002_reliability.sql', import.meta.url), 'utf8'));
   return { prepare: sql => ({ bind: (...a) => ({
     run: async () => ({ meta: { changes: Number(raw.prepare(sql).run(...a).changes) } }),
     first: async () => raw.prepare(sql).get(...a) ?? null,

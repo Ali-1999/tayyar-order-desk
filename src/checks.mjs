@@ -18,6 +18,12 @@ export async function runChecks(env) {
   add('System', 'Sign-in security', env.ADMIN_PASSWORD && (env.MASTER_KEY || '').length >= 32 ? 'ok' : 'bad', env.ADMIN_PASSWORD && (env.MASTER_KEY || '').length >= 32 ? 'ADMIN_PASSWORD and MASTER_KEY are set.' : 'Set ADMIN_PASSWORD and MASTER_KEY (32 or more characters) in Cloudflare.');
   add('System', 'Timer for unanswered orders', fresh(seen.cron_at, 5) ? 'ok' : 'bad', fresh(seen.cron_at, 5) ? 'Running every minute.' : 'Has not run in the last 5 minutes. After a new deploy, wait a few minutes and check again.');
 
+  const dead = (await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state='dead'").bind().first()).n, waiting = (await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state='wait'").bind().first()).n;
+  add('System', 'Background queue', dead ? 'bad' : 'ok', dead ? `${dead} task(s) failed five times in the last 7 days. Look for red warnings in that restaurant.` : waiting ? `${waiting} waiting for another try.` : 'Nothing stuck.');
+  const paused = (await db.prepare('SELECT name FROM circuits WHERE open_until>?').bind(now()).all()).results.map(r => r.name);
+  add('System', 'Outside services', paused.length ? 'bad' : 'ok', paused.length ? `${paused.join(' and ')} not answering. Messages wait and are sent when it is back.` : 'No outage noticed.');
+  add('System', 'Backups', 'ok', 'Cloudflare keeps a history of the database by itself: 7 days on the free plan, 30 on the paid plan.');
+
   const missing = ['WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'].filter(k => !env[k]);
   add('WhatsApp', 'Secrets', missing.length ? 'bad' : 'ok', missing.length ? `Add in Cloudflare: ${missing.join(' and ')}.` : 'App secret and verify token are set.');
   add('WhatsApp', 'Webhook address', seen.hook_verified_at ? 'ok' : 'bad', seen.hook_verified_at ? 'Meta has confirmed the address.' : 'Meta has not confirmed it yet. Enter the webhook address and verify token in your Meta app.');

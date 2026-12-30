@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, seed } from '../localdb.mjs';
-import app, { inbound, tidy } from '../src/index.mjs';
+import app, { inbound, tidy, HANDLERS } from '../src/index.mjs';
 import { escalate, act, pollPayments, reply as sendReply } from '../src/orders.mjs';
 import { cell } from '../src/api.mjs';
 import { toGraph } from '../src/whatsapp.mjs';
 import { T, detect } from '../src/i18n.mjs';
-import { hmac, context, isOpen, DEFAULTS, dayStart, seal, unseal } from '../src/util.mjs';
+import { hmac, context, isOpen, DEFAULTS, dayStart, seal, unseal, oldHash } from '../src/util.mjs';
+import { runJobs, addJob } from '../src/jobs.mjs';
 
 const C = '966511111111', S1 = '966500000001', S2 = '966500000002', OW = '966500000009', RD = '966500000005', KEY = 'k'.repeat(40);
 async function setup(extra = {}) { const env = { DB: openDb(), DEMO_MODE: 'true', MASTER_KEY: KEY, ...extra }; await seed(env.DB); return env; }
@@ -205,4 +206,81 @@ test('connection check reports real problems and never leaks a secret', async ()
   assert.match(of('WhatsApp number', 'Demo Kitchen').text, /\+1 555/); assert.match(of('Online payment', 'Demo Kitchen').text, /test mode/);
   await withFetch(async () => reply({ error: { code: 190 } }, 401), async () => { ({ of } = await run()); }); assert.match(of('WhatsApp number', 'Demo Kitchen').text, /expired/);
   assert.equal((await call(env, 'checks')).status, 401);
+});
+
+const signIn = async (env, email, password) => ({ cookie: (await call(env, 'login', { email, password })).headers.get('set-cookie').split(';')[0] });
+const live = extra => setup({ DEMO_MODE: 'false', ADMIN_PASSWORD: 'pw', WHATSAPP_APP_SECRET: 'k', WHATSAPP_TOKEN: 'tok', ...extra });
+const say = (id, text = 'hi') => ({ metadata: { phone_number_id: '111' }, messages: [{ id, from: C, type: 'text', text: { body: text } }] });
+test('passwords use Argon2id, and older logins are upgraded on sign-in', async () => {
+  const env = await setup({ ADMIN_PASSWORD: 'pw' }), a = await signIn(env, 'admin', 'pw');
+  await call(env, 'users', { email: 'n@x.com', password: 'long-enough-1' }, { ...a, 'x-tenant': '1' });
+  const hash = async e => (await env.DB.prepare('SELECT hash FROM users WHERE email=?').bind(e).first()).hash;
+  assert.match(await hash('n@x.com'), /^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+  const salt = 'ab'.repeat(16); await env.DB.prepare('INSERT INTO users(tenant_id,email,salt,hash) VALUES(1,?,?,?)').bind('old@x.com', salt, await oldHash('old-password-1', salt)).run();
+  assert.equal((await call(env, 'login', { email: 'old@x.com', password: 'wrong-password' })).status, 401);
+  const old = await signIn(env, 'old@x.com', 'old-password-1'); assert.match(await hash('old@x.com'), /^\$argon2id/);
+  assert.equal((await call(env, 'state', null, old)).status, 200); assert.equal((await call(env, 'login', { email: 'old@x.com', password: 'old-password-1' })).status, 200);
+});
+test('staff logins can work orders but not see sales or change settings', async () => {
+  const env = await setup({ ADMIN_PASSWORD: 'pw' }); await order(env);
+  await call(env, 'users', { email: 's@x.com', password: 'long-enough-1', role: 'staff' }, { ...await signIn(env, 'admin', 'pw'), 'x-tenant': '1' });
+  const s = await signIn(env, 's@x.com', 'long-enough-1'), st = await (await call(env, 'state', null, s)).json();
+  assert.equal(st.sum, null); assert.deepEqual(st.users, []);
+  assert.equal((await call(env, 'orders/1/accept', {}, s)).status, 200); assert.equal((await call(env, 'items/available', { id: 1, available: false }, s)).status, 200);
+  for (const [p, b] of [['settings', { open: '0' }], ['items', {}], ['users', {}], ['staff', {}], ['orders/1/refunded', {}], ['report?from=2026-01-01&to=2026-01-02'], ['export?from=2026-01-01&to=2026-01-02'], ['backup'], ['checks'], ['tenants', {}]]) assert.equal((await call(env, p, b, s)).status, 403, p);
+});
+test('the same idempotency key does the work once and repeats the first answer', async () => {
+  const env = await setup(), h = { 'x-tenant': '1', 'idempotency-key': 'abcd-1234-efgh' }, body = { name: 'Zed', phone: '966500000077', role: 'staff', position: 3 };
+  const [a, b] = await Promise.all([call(env, 'staff', body, h), call(env, 'staff', body, h)]); assert.ok([200, 409].includes(b.status)); assert.equal(a.status, 200);
+  const again = await call(env, 'staff', body, h); assert.equal(again.status, 200); assert.equal(again.headers.get('idempotent-replay'), 'true');
+  assert.equal((await call(env, 'staff', body, { ...h, 'idempotency-key': 'another-key-1' })).status, 400);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM staff WHERE name='Zed'").bind().first()).n, 1);
+});
+test('when WhatsApp is down: order is kept, calls pause, messages are sent later in full', async () => {
+  const env = await live(); await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  let calls = 0; await withFetch(async () => { calls++; return reply({}, 503); }, async () => { await order(env); });
+  assert.equal((await orders(env)).length, 1); assert.equal(calls, 5); // the circuit opened after five failures
+  assert.equal((await orders(env))[0].staff_id, 1); // an outage does not rush the order through the whole team
+  const waiting = (await env.DB.prepare("SELECT COUNT(*) n FROM jobs WHERE kind='send' AND state='wait'").bind().first()).n; assert.ok(waiting > 5);
+  await env.DB.prepare('UPDATE circuits SET open_until=?').bind('2020-01-01T00:00:00Z').run(); await new Promise(r => setTimeout(r, 3100));
+  let n = 0; await withFetch(async () => reply({ messages: [{ id: 'w' + ++n }] }), async () => { for (let i = 0; i < 4; i++) await runJobs(env, HANDLERS, null, new Date(Date.now() + 60000)); });
+  assert.equal(n, waiting); assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM messages WHERE dir='out' AND wamid IS NULL").bind().first()).n, 0);
+  assert.equal(await env.DB.prepare('SELECT * FROM circuits').bind().first(), null);
+});
+test('a message that can never be delivered ends as a warning and moves the order on', async () => {
+  const env = await live(); await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  await withFetch(async () => reply({}, 500), async () => { await order(env); for (let i = 1; i <= 5; i++) { await env.DB.prepare("UPDATE jobs SET run_at='2020-01-01T00:00:00Z' WHERE state='wait'").bind().run(); for (let k = 0; k < 4; k++) await runJobs(env, HANDLERS); } });
+  assert.ok((await env.DB.prepare("SELECT COUNT(*) n FROM jobs WHERE state='dead'").bind().first()).n > 0);
+  assert.ok((await env.DB.prepare('SELECT COUNT(*) n FROM messages WHERE error IS NOT NULL').bind().first()).n > 0); assert.notEqual((await orders(env))[0].staff_id, 1);
+});
+test('the webhook answers before the work is done, and a failed message is retried', async () => {
+  const env = await setup({ WHATSAPP_APP_SECRET: 'k' }); await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  const raw = JSON.stringify({ entry: [{ changes: [{ value: say('q1') }] }] }); let work;
+  const res = await app.fetch(new Request('https://x/webhook/whatsapp', { method: 'POST', body: raw, headers: { 'x-hub-signature-256': 'sha256=' + await hmac(raw, 'k') } }), env, { waitUntil: p => work = p });
+  assert.equal(res.status, 200); await work; assert.equal((await sent(env, C)).length, 1);
+  let tries = 0; const bad = { ...HANDLERS, inbound: { run: async (...a) => { if (++tries === 1) throw new Error('hiccup'); return HANDLERS.inbound.run(...a); } } };
+  await addJob(env.DB, 'inbound', { tid: 1, phone: C, name: 'Ali', msg: { id: '', text: 'hi' } }, { key: 'msg:q2' }); assert.equal(await addJob(env.DB, 'inbound', {}, { key: 'msg:q2' }), null);
+  await runJobs(env, bad); assert.equal((await sent(env, C)).length, 1); await runJobs(env, bad, null, new Date(Date.now() + 120000)); assert.equal((await sent(env, C)).length, 2);
+});
+test('one phone cannot flood the bot', async () => {
+  const env = await setup({ WHATSAPP_APP_SECRET: 'k' }); await env.DB.prepare("UPDATE tenants SET wa_phone_id='111' WHERE id=1").bind().run();
+  for (let i = 0; i < 45; i++) await hook(env, say('f' + i)); assert.equal((await sent(env, C)).length, 40);
+});
+test('SQL typed by a customer or a manager is only ever text', async () => {
+  const env = await setup(), evil = "x'); DROP TABLE orders;--"; await order(env, { note: evil }); assert.equal((await orders(env))[0].note, evil);
+  await type(env, C, evil); assert.equal((await (await call(env, 'search?q=' + encodeURIComponent("' OR 1=1 --"), null, { 'x-tenant': '1' })).json()).orders.length, 0); assert.equal((await orders(env)).length, 1);
+});
+test('menu cache is fresh right after a change; unchanged state is not sent again', async () => {
+  const env = await setup(), h = { 'x-tenant': '1' }; await tap(env, C, 'cat:1:0'); assert.equal((await last(env, C)).list.rows.length, 2);
+  await call(env, 'items/available', { id: 1, available: false }, h); await tap(env, C, 'cat:1:0'); assert.equal((await last(env, C)).list.rows.length, 1);
+  const a = await call(env, 'state', null, h), t = a.headers.get('etag'); assert.equal((await call(env, 'state', null, { ...h, 'if-none-match': t })).status, 304);
+  await call(env, 'items/available', { id: 1, available: true }, h); assert.equal((await call(env, 'state', null, { ...h, 'if-none-match': t })).status, 200);
+});
+test('chats come in pages; backup leaves secrets out; health reports the database', async () => {
+  const env = await setup(), h = { 'x-tenant': '1' }; for (let i = 0; i < 25; i++) await inbound(await context(env, 1), '9665222222' + (10 + i), 'P' + i, { id: '', text: 'hi' });
+  const p = await (await call(env, 'chats?show=20', null, h)).json(); assert.equal(p.chats.length, 20); assert.equal(p.more, true); assert.equal((await (await call(env, 'chats?show=60', null, h)).json()).chats.length, 25);
+  await env.DB.prepare("UPDATE tenants SET wa_token='TOPSECRET',pay_key='TOPSECRET' WHERE id=1").bind().run();
+  const b = await (await call(env, 'backup', null, h)).text(); assert.ok(!/TOPSECRET|argon2|"users"/.test(b)); assert.equal(JSON.parse(b).items.length, 6); assert.equal(JSON.parse(b).staff.every(x => x.tenant_id === 1), true);
+  assert.equal((await app.fetch(new Request('https://x/health'), env)).status, 200);
+  assert.equal((await app.fetch(new Request('https://x/health'), { DB: { prepare() { throw new Error('down'); } } })).status, 500);
 });

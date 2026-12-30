@@ -3,6 +3,9 @@ import { tr, detect, LANGS } from './i18n.mjs';
 import { send } from './whatsapp.mjs';
 import { routeNew, act, chain } from './orders.mjs';
 import { createInvoice } from './pay.mjs';
+import { cached } from './cache.mjs';
+import { addJob } from './jobs.mjs';
+import { Transient } from './service.mjs';
 
 const MAX_QTY = 50, MAX_LINES = 30;
 const LIVE = 'i.tenant_id=? AND i.available=1 AND i.deleted=0 AND v.deleted=0';
@@ -124,11 +127,11 @@ export async function customerMessage(t, phone, name, { id, text }) {
       await say({ text: L('talk') });
       return draft.asked ? toTeam(draft.asked) : undefined;
     case 'menu': {
-      const { results } = await db.prepare(`SELECT DISTINCT c.id,c.name FROM categories c JOIN items i ON i.category_id=c.id JOIN variants v ON v.item_id=i.id WHERE ${LIVE} ORDER BY c.id`).bind(tid).all();
+      const { results } = await cached(db, tid, 'menu', 30000, () => db.prepare(`SELECT DISTINCT c.id,c.name FROM categories c JOIN items i ON i.category_id=c.id JOIN variants v ON v.item_id=i.id WHERE ${LIVE} ORDER BY c.id`).bind(tid).all());
       return results.length ? say({ text: L('cat'), list: { button: L('b_choose'), rows: page(results.map(c => ({ id: `cat:${c.id}:0`, title: c.name })), Number(a) || 0, 'menu', L('b_next')) } }) : say({ text: L('nomenu') });
     }
     case 'cat': {
-      const { results } = await db.prepare(`SELECT i.id,i.name,i.description,MIN(v.price) AS price FROM items i JOIN variants v ON v.item_id=i.id WHERE i.category_id=? AND ${LIVE} GROUP BY i.id ORDER BY i.id`).bind(Number(a), tid).all();
+      const { results } = await cached(db, tid, `cat:${Number(a)}`, 30000, () => db.prepare(`SELECT i.id,i.name,i.description,MIN(v.price) AS price FROM items i JOIN variants v ON v.item_id=i.id WHERE i.category_id=? AND ${LIVE} GROUP BY i.id ORDER BY i.id`).bind(Number(a), tid).all());
       return results.length ? say({ text: L('items'), list: { button: L('b_choose'), rows: page(results.map(i => ({ id: `item:${i.id}`, title: i.name, description: [m$(i.price), i.description].filter(Boolean).join(' · ') })), Number(b) || 0, `cat:${a}`, L('b_next')) } }) : say({ text: L('gone'), buttons: [B('menu', 'b_menu')] });
     }
     case 'item': {
@@ -216,7 +219,11 @@ export async function customerMessage(t, phone, name, { id, text }) {
         const u = t.tenant.pay_key && !isDemo(t) ? await createInvoice(t, o) : s.link_template.replaceAll('{amount}', (total / 100).toFixed(2)).replaceAll('{order}', v.code);
         if (!u) throw new Error('No payment link configured');
         how = L('paylink', { u });
-      } catch (e) { console.error(e); how = L('paylinkfail'); }
+      } catch (e) {
+        console.error(e);
+        if (e instanceof Transient) await addJob(db, 'invoice', { tid, order: o.id, lang }, { delay: 30000 });
+        how = L(e instanceof Transient ? 'paylinkwait' : 'paylinkfail');
+      }
     }
     await say({ text: [L('placed', v), how, L('wait')].filter(Boolean).join('\n\n') });
     await routeNew(t, o.id);

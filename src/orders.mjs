@@ -43,7 +43,7 @@ export async function routeNew(t, id) {
   if (!await send(t, staff[0].phone, await card(t, id, staff[0]), id)) await hurry(t, id, staff[0].phone);
 }
 // The message never reached this person, so do not wait the full time.
-async function hurry(t, id, phone) {
+export async function hurry(t, id, phone) {
   const r = await t.db.prepare("UPDATE orders SET escalate_at=? WHERE id=? AND tenant_id=? AND status='new' AND escalate_at IS NOT NULL AND staff_id=(SELECT id FROM staff WHERE tenant_id=? AND phone=?)").bind(now(), id, t.tid, t.tid, phone).run();
   if (r.meta.changes === 1) await escalate(t.env, new Date(Date.now() + 1), id);
 }

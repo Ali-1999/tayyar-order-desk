@@ -3,6 +3,10 @@ main = "src/worker.mjs"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
+# Runs the tests first in a Cloudflare build. If one fails, nothing is deployed.
+[build]
+command = "node scripts/prebuild.mjs"
+
 [assets]
 directory = "public"
 

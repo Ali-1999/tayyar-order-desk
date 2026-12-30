@@ -58,6 +58,30 @@ On a live system, sign in as admin and choose **Restaurants > Load demo restaura
 - Currencies with three decimals (KWD, BHD, OMR) are not supported.
 - Costs: check current Cloudflare, Meta and Moyasar pricing.
 
+## How it stays fast, safe and reliable
+
+| Goal | How it works here |
+|---|---|
+| Caching | Menu browsing is kept in memory for up to 30 seconds and cleared on a change. Prices, stock and opening status are always read fresh for an order. No Redis is used |
+| Fewer requests | Search waits until typing stops; an unchanged dashboard is not downloaded again |
+| Long lists | Orders, chats and messages load in parts; photos load when they come into view |
+| Quick feel | Loading placeholders, and actions show at once and are undone if the server refuses |
+| Passwords | Argon2id (19 MiB, 2 passes). Older logins are upgraded at the next sign-in |
+| Roles | Platform admin, manager, and staff (orders, chats and stock only), checked on the server |
+| Limits | Sign-in tries, messages per phone, and dashboard requests |
+| Heavy traffic | Cloudflare spreads visitors over its own network |
+| Background work | WhatsApp gets its answer at once; the work waits in a database queue and is tried up to 5 times |
+| Outages | Every outside call has a time limit. After 5 failures in a row a service is left alone for a minute, and messages are sent when it is back |
+| Double taps | Every dashboard change carries a one-time key, so it cannot happen twice |
+| Backups | D1 Time Travel is always on. Also: Settings > Backup, or `npm run backup` for the whole database |
+| Bad updates | Tests run before each Cloudflare deploy. Automatic rollback needs the setup below |
+
+**Restore the database** to an earlier time: `npx wrangler d1 time-travel restore tayyar-db --timestamp=2026-12-30T10:00:00Z`. This replaces everything newer.
+
+**Turn on automatic rollback:** in GitHub open Settings > Secrets and variables > Actions. Add the variable `APP_URL` (your live address) and the secrets `CLOUDFLARE_API_TOKEN` (template "Edit Cloudflare Workers") and `CLOUDFLARE_ACCOUNT_ID`. A rollback brings back the code, not the data.
+
+**Free plan note:** Argon2id uses more processor time than Cloudflare's free plan promises per request. If managers or staff see an error while signing in, move to the paid Workers plan.
+
 ## Tests
 
 `npm test`
@@ -65,3 +89,5 @@ On a live system, sign in as admin and choose **Restaurants > Load demo restaura
 QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase (MIT).
 
 The interface uses IBM Plex Sans and IBM Plex Sans Arabic (SIL Open Font License, see `public/fonts/LICENSE.txt`).
+
+Password hashing uses [argon2-wasm-edge](https://github.com/ComicScrip/hash-wasm-edge) (MIT, see `src/vendor/argon2/LICENSE`).

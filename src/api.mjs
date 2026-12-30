@@ -1,9 +1,12 @@
-import { DEFAULTS, context, digits, validPhone, hmac, same, hashPassword, seal, now, code, localDay, dayStart, isOpen, isDemo } from './util.mjs';
+import { DEFAULTS, context, digits, validPhone, hmac, same, seal, now, code, localDay, dayStart, isOpen, isDemo } from './util.mjs';
 import { LANGS } from './i18n.mjs';
 import { act, assign, chain, riders, reply, escalate } from './orders.mjs';
 import { addSample, removeSample } from './sample.mjs';
 import { runChecks } from './checks.mjs';
 import { inbound } from './index.mjs';
+import { hashPassword, checkPassword } from './password.mjs';
+import { limited, tooFast } from './limit.mjs';
+import { forget } from './cache.mjs';
 
 export const json = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
 export class Bad extends Error {}
@@ -30,11 +33,6 @@ async function whoIs(req, env) {
   const u = id === '0' ? { id: 0, super: true, hash: env.ADMIN_PASSWORD } : await env.DB.prepare('SELECT u.*,t.active FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=?').bind(Number(id)).first();
   return u && (u.super || u.active) && same(sig, await stamp(env, u.id, exp, u.hash)) ? u : null;
 }
-async function limited(env, key, max) { // counts this try; true when over the limit
-  const reset = new Date(Date.now() + 15 * 60000).toISOString(), t = now();
-  const r = await env.DB.prepare('INSERT INTO login_attempts(key,n,reset_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=CASE WHEN reset_at<? THEN 1 ELSE n+1 END, reset_at=CASE WHEN reset_at<? THEN excluded.reset_at ELSE reset_at END RETURNING n').bind(key, reset, t, t).first();
-  return r.n > max;
-}
 async function login(req, env, b, secure) {
   if (!env.ADMIN_PASSWORD || (env.MASTER_KEY || '').length < 32) return json({ error: 'Sign-in is not set up yet. Set ADMIN_PASSWORD and MASTER_KEY (32+ characters).' }, 503);
   const name = String(b.email || '').trim().toLowerCase().slice(0, 120), pw = String(b.password ?? '').slice(0, 200), ip = req.headers.get('cf-connecting-ip') || 'local';
@@ -43,8 +41,9 @@ async function login(req, env, b, secure) {
   if (name === 'admin') { if (same(await hmac(pw, 'login'), await hmac(env.ADMIN_PASSWORD, 'login'))) u = { id: 0, hash: env.ADMIN_PASSWORD }; }
   else {
     const row = await env.DB.prepare('SELECT u.* FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.email=? AND t.active=1').bind(name).first();
-    const h = await hashPassword(pw, row?.salt || '00'.repeat(16)); // same work either way
-    if (row && same(h.hash, row.hash)) u = row;
+    const c = await checkPassword(pw, row);
+    if (c.upgrade) { await env.DB.prepare("UPDATE users SET hash=?,salt='' WHERE id=?").bind(c.upgrade, row.id).run(); row.hash = c.upgrade; }
+    if (c.ok) u = row;
   }
   if (!u) return json({ error: 'Wrong email or password.' }, 401);
   await env.DB.prepare('DELETE FROM login_attempts WHERE key=?').bind(`u:${ip}:${name}`).run();
@@ -54,7 +53,7 @@ async function login(req, env, b, secure) {
 async function addUser(db, tid, b) {
   const e = email(b.email), p = await hashPassword(password(b.password));
   if (await db.prepare('SELECT 1 FROM users WHERE email=?').bind(e).first()) throw new Bad('That email already has a login.');
-  await db.prepare('INSERT INTO users(tenant_id,email,salt,hash) VALUES(?,?,?,?)').bind(tid, e, p.salt, p.hash).run();
+  await db.prepare("INSERT INTO users(tenant_id,email,salt,hash,role) VALUES(?,?,'',?,?)").bind(tid, e, p, b.role === 'staff' ? 'staff' : 'manager').run();
 }
 
 // ---- saving ----
@@ -131,6 +130,10 @@ function csv(t, rows) {
   return '\uFEFF' + [head, ...rows.map(o => [code(o), localDay(o.created_at, t.s.tz), time(o.created_at), o.name, o.phone, JSON.parse(o.items).map(i => `${i.qty} x ${i.name}`).join('; '), o.note, o.fulfilment, o.zone, o.address, o.pay_method, ['No', 'Yes', 'Refunded'][o.paid], o.status, m(o.subtotal), m(o.fee), m(o.total), m(o.vat), o.handled_by])].map(r => r.map(cell).join(',')).join('\r\n');
 }
 
+// What a 'staff' login may do. Everything not listed here needs a manager.
+const STAFF_MAY = { get: /^(state|chats|chats\/\d+|search|sim\/\d+)$/, post: /^(orders\/\d+\/(accept|reject|ready|done|paid|assign|cancel)|items\/available|chats\/\d+(\/close)?|sim|sim\/skip)$/ };
+const BACKUP = ['settings', 'categories', 'items', 'zones', 'staff', 'sessions', 'orders', 'messages'];
+
 export async function api(req, env, path) {
   const db = env.DB, post = req.method === 'POST', url = new URL(req.url);
   if (post && !(req.headers.get('content-type') || '').startsWith('application/json')) return json({ error: 'JSON only' }, 415);
@@ -141,10 +144,30 @@ export async function api(req, env, path) {
   if (post && path === 'logout') return json({ ok: true }, 200, { 'set-cookie': `tayyar=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}` });
   const me = await whoIs(req, env);
   if (!me) return json({ error: 'Please sign in.' }, 401);
+  if (tooFast(`${me.id}:${req.headers.get('cf-connecting-ip') || ''}`)) return json({ error: 'Too many requests. Please wait a minute.' }, 429);
+  if (!me.super && me.role !== 'manager' && path !== 'me' && !STAFF_MAY[post ? 'post' : 'get'].test(path)) return json({ error: 'Only a manager can do this.' }, 403);
+  const given = post && req.headers.get('idempotency-key');
+  if (!given || !/^[\w-]{8,80}$/.test(given)) return route(req, env, path, me, b);
+  // Same key again (double tap, or a retry after a lost connection): give the first answer, do nothing twice.
+  const key = `${me.id}|${req.headers.get('x-tenant') || ''}|${path}|${given}`;
+  await db.prepare('DELETE FROM idempotency WHERE key=? AND status=0 AND at<?').bind(key, new Date(Date.now() - 60000).toISOString()).run();
+  if ((await db.prepare('INSERT INTO idempotency(key,at) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key, now()).run()).meta.changes !== 1) {
+    const first = await db.prepare('SELECT status,body FROM idempotency WHERE key=?').bind(key).first();
+    return first?.status ? json(JSON.parse(first.body), first.status, { 'idempotent-replay': 'true' }) : json({ error: 'Still working on it. Please wait a moment.' }, 409);
+  }
+  try {
+    const res = await route(req, env, path, me, b), body = await res.clone().text();
+    await db.prepare('UPDATE idempotency SET status=?,body=? WHERE key=?').bind(res.status, body, key).run();
+    return res;
+  } catch (e) { await db.prepare('DELETE FROM idempotency WHERE key=?').bind(key).run(); throw e; }
+}
+
+async function route(req, env, path, me, b) {
+  const db = env.DB, post = req.method === 'POST', url = new URL(req.url), manager = me.super || me.role === 'manager';
 
   if (path === 'me' && !post) {
     const list = me.super ? (await db.prepare('SELECT id,name,active,demo,wa_phone_id,wa_token<>\'\' AS has_token FROM tenants ORDER BY id').bind().all()).results : [];
-    return json({ super: !!me.super, demo: env.DEMO_MODE === 'true', locked: !demoOpen(env), email: me.email || 'admin', tenants: list });
+    return json({ super: !!me.super, manager, demo: env.DEMO_MODE === 'true', locked: !demoOpen(env), email: me.email || 'admin', tenants: list });
   }
   if (post && (path === 'tenants/sample' || path === 'tenants/sample/delete')) {
     if (!me.super) return json({ error: 'Not allowed.' }, 403);
@@ -171,6 +194,7 @@ export async function api(req, env, path) {
   // Everything below belongs to one restaurant. Managers can only ever reach their own.
   const tid = me.super ? Number(req.headers.get('x-tenant')) : me.tenant_id, t = tid ? await context(env, tid) : null;
   if (!t) return json({ error: 'Choose a restaurant first.' }, 400);
+  if (post) forget(db, tid); // the next customer sees the change
   const own = (table, extra = '') => db.prepare(`SELECT * FROM ${table} WHERE tenant_id=? ${extra}`).bind(tid).all().then(r => r.results);
   const drop = async table => { await db.prepare(`DELETE FROM ${table} WHERE id=? AND tenant_id=?`).bind(idOf(b.id), tid).run(); return json({ ok: true }); };
   let m;
@@ -185,10 +209,13 @@ export async function api(req, env, path) {
       db.prepare('SELECT m.phone,m.error,m.at,s.name FROM messages m LEFT JOIN staff s ON s.tenant_id=m.tenant_id AND s.phone=m.phone WHERE m.tenant_id=? AND m.error IS NOT NULL AND m.at>? ORDER BY m.id DESC LIMIT 5').bind(tid, new Date(Date.now() - 864e5).toISOString()).all(),
       db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE tenant_id=? AND unread>0').bind(tid).first(),
       db.prepare("SELECT COUNT(*) AS n,COALESCE(SUM(total),0) AS total,COALESCE(SUM(CASE WHEN paid=0 THEN total END),0) AS unpaid FROM orders WHERE tenant_id=? AND created_at>=? AND status NOT IN ('rejected','cancelled')").bind(tid, today).first(),
-      db.prepare('SELECT id,email FROM users WHERE tenant_id=? ORDER BY id').bind(tid).all()
+      db.prepare('SELECT id,email,role FROM users WHERE tenant_id=? ORDER BY id').bind(tid).all()
     ]);
-    return json({ tid, demo: isDemo(t), name: t.tenant.name, settings: t.s, is_open: isOpen(t.s), today: localDay(now(), t.s.tz), has_pay_key: !!t.tenant.pay_key, connected: !!t.tenant.wa_phone_id, staff, riders: rs, zones, failed: failed.results, unread: unread.n, sum, users: users.results,
+    const body = JSON.stringify({ tid, demo: isDemo(t), name: t.tenant.name, settings: t.s, is_open: isOpen(t.s), today: localDay(now(), t.s.tz), has_pay_key: !!t.tenant.pay_key, connected: !!t.tenant.wa_phone_id, staff, riders: rs, zones, failed: failed.results, unread: unread.n, sum: manager ? sum : null, users: manager ? users.results : [],
       orders: orders.results.map(view), items: items.results.map(i => ({ ...i, variants: variants.filter(v => v.item_id === i.id), addons: addons.filter(v => v.item_id === i.id) })) });
+    // Unchanged since last time? Then there is nothing to send.
+    const tag = `"${(await hmac(body, 'state')).slice(0, 32)}"`, h = { 'content-type': 'application/json', 'cache-control': 'no-store', etag: tag };
+    return req.headers.get('if-none-match') === tag ? new Response(null, { status: 304, headers: h }) : new Response(body, { headers: h });
   }
   if (post && (m = /^orders\/(\d+)\/(\w+)$/.exec(path))) {
     if (m[2] === 'withdraw') throw new Bad('Unknown action.');
@@ -219,21 +246,28 @@ export async function api(req, env, path) {
   if (post && path === 'users') { await addUser(db, tid, b); return json({ ok: true }); }
   if (post && path === 'users/password') {
     const p = await hashPassword(password(b.password)); // also ends that person's other sessions
-    await db.prepare('UPDATE users SET salt=?,hash=? WHERE id=? AND tenant_id=?').bind(p.salt, p.hash, idOf(b.id), tid).run(); return json({ ok: true });
+    await db.prepare("UPDATE users SET salt='',hash=? WHERE id=? AND tenant_id=?").bind(p, idOf(b.id), tid).run(); return json({ ok: true });
   }
   if (post && path === 'users/delete') { if (Number(b.id) === me.id) throw new Bad("You can't remove your own login."); return drop('users'); }
 
-  if (path === 'chats' && !post) return json((await db.prepare("SELECT s.phone,s.name,s.human,s.unread,s.last_in_at,(SELECT payload FROM messages m WHERE m.tenant_id=s.tenant_id AND m.phone=s.phone ORDER BY m.id DESC LIMIT 1) AS last FROM sessions s WHERE s.tenant_id=? ORDER BY s.unread>0 DESC,s.last_in_at DESC LIMIT 60").bind(tid).all()).results.map(c => ({ ...c, last: c.last ? JSON.parse(c.last).text : '' })));
+  const show = Math.min(300, Math.max(20, Number(url.searchParams.get('show')) || 40));
+  if (path === 'chats' && !post) { const l = (await db.prepare("SELECT s.phone,s.name,s.human,s.unread,s.last_in_at,(SELECT payload FROM messages m WHERE m.tenant_id=s.tenant_id AND m.phone=s.phone ORDER BY m.id DESC LIMIT 1) AS last FROM sessions s WHERE s.tenant_id=? ORDER BY s.unread>0 DESC,s.last_in_at DESC LIMIT ?").bind(tid, show + 1).all()).results.map(c => ({ ...c, last: c.last ? JSON.parse(c.last).text : '' })); return json({ chats: l.slice(0, show), more: l.length > show }); }
   if ((m = /^chats\/(\d+)(\/close)?$/.exec(path))) {
     if (post && m[2]) { await db.prepare('UPDATE sessions SET human=0,unread=0 WHERE tenant_id=? AND phone=?').bind(tid, m[1]).run(); return json({ ok: true }); }
     if (post) {
       const r = await reply(t, m[1], text(b.text, 2000, 'Message'));
       return r === 'ok' ? json({ ok: true }) : json({ error: r === 'window' ? 'This customer last wrote over 24 hours ago. WhatsApp only allows replies within 24 hours.' : 'WhatsApp did not accept the message.' }, 409);
     }
-    return json(await thread(t, m[1]));
+    return json(await thread(t, m[1], show));
   }
   if (path === 'report' && !post) return json(report(t, await range(t, url.searchParams)));
   if (path === 'export' && !post) return new Response(csv(t, await range(t, url.searchParams)), { headers: { 'content-type': 'text/csv; charset=utf-8', 'cache-control': 'no-store' } });
+  if (path === 'backup' && !post) {
+    const out = { made_at: now(), restaurant: t.tenant.name, note: 'Passwords, WhatsApp tokens and payment keys are left out on purpose.' };
+    for (const k of BACKUP) out[k] = await own(k);
+    for (const k of ['variants', 'addons']) out[k] = (await db.prepare(`SELECT x.* FROM ${k} x JOIN items i ON i.id=x.item_id WHERE i.tenant_id=?`).bind(tid).all()).results;
+    return json(out);
+  }
   if (path === 'search' && !post) {
     const q = (url.searchParams.get('q') || '').trim().slice(0, 40), like = `%${q.replace(/^\+/, '').replace(/[\\%_]/g, '\\$&')}%`, p = Math.max(0, Number(url.searchParams.get('page')) || 0);
     const { results } = await db.prepare("SELECT * FROM orders WHERE tenant_id=? AND ('T'||no LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\') ORDER BY id DESC LIMIT 31 OFFSET ?").bind(tid, like, like, like, Math.floor(p) * 30).all();
@@ -256,5 +290,5 @@ export async function api(req, env, path) {
   }
   return json({ error: 'Not found' }, 404);
 }
-const thread = async (t, phone) => (await t.db.prepare('SELECT * FROM (SELECT * FROM messages WHERE tenant_id=? AND phone=? ORDER BY id DESC LIMIT 80) ORDER BY id').bind(t.tid, phone).all()).results
+const thread = async (t, phone, show = 80) => (await t.db.prepare('SELECT * FROM (SELECT * FROM messages WHERE tenant_id=? AND phone=? ORDER BY id DESC LIMIT ?) ORDER BY id').bind(t.tid, phone, show).all()).results
   .map(r => { const p = JSON.parse(r.payload); return { ...p, key: r.dir === 'in' ? p.id : '', id: r.id, dir: r.dir, at: r.at, error: r.error }; });

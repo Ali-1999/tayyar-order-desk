@@ -1,3 +1,4 @@
+import { cached } from './cache.mjs';
 export const DEFAULTS = {
   business: 'My Restaurant', currency: 'SAR', open: '1', escalate_minutes: '5', tz: 'Asia/Riyadh',
   hours_on: '0', hours: JSON.stringify(Array(7).fill({ on: 1, from: '10:00', to: '23:00' })), // index 0 = Sunday
@@ -6,6 +7,8 @@ export const DEFAULTS = {
   vat_number: '', vat_rate: '15', address: '', staff_template: ''
 };
 // Everything below works on a "context": one restaurant, its settings and the database.
+// For browsing only: up to 15 seconds old. Anything that takes an order or money uses context().
+export const quickContext = (env, tid) => cached(env.DB, tid, 'context', 15000, () => context(env, tid));
 export async function context(env, tid) {
   const tenant = await env.DB.prepare('SELECT * FROM tenants WHERE id=?').bind(tid).first();
   if (!tenant) return null;
@@ -49,9 +52,10 @@ export function same(a, b) {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
-export async function hashPassword(pw, salt = hex(crypto.getRandomValues(new Uint8Array(16)))) {
+// The method used before Argon2id. Kept only to recognise older logins.
+export async function oldHash(pw, salt) {
   const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
-  return { salt, hash: hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: 100000 }, key, 256)) };
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: 100000 }, key, 256));
 }
 const boxKey = async env => crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode('box:' + env.MASTER_KEY)), 'AES-GCM', false, ['encrypt', 'decrypt']);
 export async function seal(env, text) {

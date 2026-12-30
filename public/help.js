@@ -10,6 +10,7 @@ export const HELP = {
     { h: 'Sold out', notes: ['Untick In stock next to the item. It disappears from WhatsApp straight away. Tick it again when it is back.'] }] },
   team: { title: 'Team', intro: 'Add as many staff and riders as you need. They use their normal WhatsApp.', parts: [
     { h: 'Add a person', steps: ['Open Team and choose Add person.', 'Enter the number with country code and no plus sign, for example 9665XXXXXXXX.', 'Choose Staff, Owner or Rider, and the language they read.', 'Set Turn. Number 1 gets new orders first.'], go: ['staff', 'Open Team'] },
+    { h: 'Who can see what in this dashboard', notes: ['Add dashboard logins in Settings, under Logins.', 'Staff can handle orders and chats and mark items out of stock. They cannot see sales, settings, team or logins.', 'Managers can do everything for this restaurant.'] },
     { h: 'When nobody answers', notes: ['The order moves to the next person after the minutes you choose in Settings. The owner is always last.', 'Whoever taps Accept first gets the order.'] },
     { h: 'Start of every shift', notes: ['Each staff member and rider should send "hi" to the restaurant number. WhatsApp only delivers our messages to people who wrote in the last 24 hours.'] }] },
   orders: { title: 'Orders', intro: 'Work from WhatsApp or from this dashboard. Both stay in step.', parts: [
