@@ -26,3 +26,7 @@ TEMPLATE_LANGUAGE = "en"
 binding = "DB"
 database_name = "tayyar-db"
 migrations_dir = "migrations"
+
+# Cloudflare's check on a pull request stops without this block. It is empty on purpose:
+# a preview gets no database and no secrets, so it can never reach real orders.
+[previews]
