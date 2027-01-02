@@ -11,5 +11,6 @@
     "deploy": "npm test && wrangler deploy",
     "backup": "wrangler d1 export tayyar-db --remote --output=backup.sql"
   },
-  "devDependencies": { "wrangler": "^4.0.0" }
+  "devDependencies": { "wrangler": "^4.0.0" },
+  "overrides": { "ws": "^8.23.4" }
 }
